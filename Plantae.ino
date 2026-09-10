@@ -3,6 +3,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Wire.h>
+#include "plantae_math.h"   // pure arithmetic, shared with tests/
+#include "plantae_selftest.h" // assertions over it, served at /selftest
 #include <Adafruit_ADS1X15.h>
 #include <Preferences.h>
 #include <ArduinoOTA.h>
@@ -480,32 +482,6 @@ float ewmaAlpha = 0.15f;
 //
 // At 30 Hz any multiple of 100 ms works, so 300 ms is the coherent neighbour
 // of 333: 9 excitation cycles, 15 of 50 Hz, 18 of 60 Hz.
-#define COH_GRID_MS        100UL     // mains-coherent for both 50 and 60 Hz
-#define COH_MAX_WINDOW_MS  3000UL
-
-static uint32_t coherentWindowMs(uint32_t freqHz, uint32_t wantMs, bool* exact) {
-  if (exact) *exact = false;
-  if (freqHz == 0 || wantMs == 0) return wantMs;
-
-  uint32_t best = 0, bestErr = 0xFFFFFFFFUL;
-  for (uint32_t k = 1; k * COH_GRID_MS <= COH_MAX_WINDOW_MS; ++k) {
-    if (((k * freqHz) % 10UL) != 0UL) continue;   // not whole excitation cycles
-    const uint32_t t = k * COH_GRID_MS;
-    const uint32_t err = (t > wantMs) ? (t - wantMs) : (wantMs - t);
-    if (err < bestErr) { bestErr = err; best = t; }
-  }
-  if (best) { if (exact) *exact = true; return best; }
-
-  // No window satisfies all three within range -- an awkward drive frequency
-  // such as 33 Hz. Fall back to whole EXCITATION cycles, which is the one that
-  // must hold for the lock-in to work at all, and leave `exact` false so the
-  // UI can say mains rejection is not guaranteed.
-  const uint32_t per = (1000UL + freqHz / 2) / freqHz;
-  if (per == 0) return wantMs;
-  uint32_t cycles = (wantMs + per / 2) / per;
-  if (cycles == 0) cycles = 1;
-  return cycles * per;
-}
 
 #define PRECISION_SAMPLE_COUNT             64
 #define PRECISION_REPEATS                    3
@@ -736,22 +712,9 @@ bool     driftRefRejected  = false;     // last ratio was outside the sane band
 // +16.3 %, and that fabricated correction was then applied to every other
 // node. A drift corrector that learns from disturbed data is worse than no
 // corrector at all, because it is confidently wrong.
-// -------------------------------------------------------------
-// Warm-up gate
-// -------------------------------------------------------------
-// Measured, not assumed. The same 300 ms coherent window on a fixed 33 k
-// reference gave 37-40 % worse scatter at 189 s uptime than at 378 s
-// (F = 2.60 and 2.88, p = 3.0e-4 and 7.7e-5). The instrument is still
-// settling and NOTHING IN THE READING SHOWS IT: vpp looks clean, sigma
-// looks plausible, isfinite() passes. Only the clock knows.
-//
-// So every reading carries the flag and the analysis decides. The firmware
-// deliberately does NOT suppress these readings -- a suppressed reading is
-// an invisible gap, and an invisible gap is the kind of thing that gets
-// explained away later. Publish it, mark it, exclude it downstream.
-#define WARMUP_SETTLE_MS     600000UL   // 10 min
-static inline bool warmUpAt(uint32_t uptimeMs) { return uptimeMs < WARMUP_SETTLE_MS; }
-static inline bool warmUpNow()                 { return warmUpAt(millis()); }
+// WARMUP_SETTLE_MS and warmUpAt() live in plantae_math.h -- pure, and tested.
+// Only this wrapper needs the Arduino clock, so only this wrapper stays here.
+static inline bool warmUpNow() { return warmUpAt(millis()); }
 
 #define DRIFT_SETTLE_MS      8000UL
 #define DRIFT_MIN_QUALITY    90.0f
@@ -1217,11 +1180,6 @@ static void updatePlantTrends(uint8_t idx, float z, float zComp) {
 // UNCALIBRATED resistance land close to its true value, and it also gives an
 // honest goodness-of-fit number (RMS error in %) that tells you whether your
 // calibration set is actually any good.
-enum PrecisionModelKind : uint8_t {
-  PMODEL_NONE = 0, PMODEL_DIVIDER = 1, PMODEL_SERIES = 2, PMODEL_POWER = 3,
-  PMODEL_LINEAR = 4
-};
-#define PMODEL_KIND_COUNT 5     // sizes the per-kind accumulators
 
 #define PRECISION_MODEL_MIN_POINTS      3
 #define PRECISION_MODEL_MAX_RMS_PCT  15.0f   // worse than this: do not trust it
@@ -3966,6 +3924,38 @@ void handleLogo() {
   } else {
     server.send_P(200, "text/plain", "data:image/svg+xml;utf8,<svg viewBox='0 0 660 200' xmlns='http://www.w3.org/2000/svg'><rect width='660' height='200' rx='18' fill='%23ffffff'/><g transform='translate(20,50)'><defs><linearGradient id='r' x1='12' y1='16' x2='88' y2='90' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='%234CAF50'/><stop offset='.55' stop-color='%2322A891'/><stop offset='1' stop-color='%231E9CE0'/></linearGradient><linearGradient id='l' x1='82' y1='17' x2='19' y2='83' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='%237AC143'/><stop offset='.5' stop-color='%233DAE6E'/><stop offset='1' stop-color='%231E9B96'/></linearGradient></defs><circle cx='50' cy='50' r='41' fill='none' stroke='url(%23r)' stroke-width='6'/><path d='M82 17C45 20 21 43 19 83C59 80 80 57 82 17Z' fill='url(%23l)' stroke='%23ffffff' stroke-width='2.6' stroke-linejoin='round'/><path d='M82 17C80 57 59 80 19 83C46 66 68 44 82 17Z' fill='%23ffffff' fill-opacity='.16'/><polyline points='25,63 36,63 40,56 44,72 49,37 54,67 58,58 72,58' fill='none' stroke='%23ffffff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/></g><text x='146' y='118' font-family='sans-serif' font-size='86' font-weight='900' fill='%230E4732'>Plantae</text><text x='150' y='160' font-family='sans-serif' font-size='19' font-weight='700' letter-spacing='2.8' fill='%23158777'>PLANTS &#8226; SIGNALS &#8226; INSIGHTS</text></svg>");
   }
+}
+
+// GET /selftest -- run the arithmetic assertions on the real binary.
+//
+// Not a substitute for the bench, and it measures nothing: it checks that
+// the pure functions still do what they did when the bugs were fixed. It
+// runs on the device rather than a laptop because there is no host
+// compiler here yet, and because this way it exercises the exact float
+// behaviour of the exact build that is flashed.
+struct SelfTestAcc { String rows; int run; };
+
+static void selfTestCollect(void* ctx, const char* name, bool pass, const char* detail) {
+  SelfTestAcc* a = (SelfTestAcc*)ctx;
+  if (a->run++) a->rows += ',';
+  a->rows += "{\"check\":\"";
+  a->rows += name;
+  a->rows += "\",\"pass\":";
+  a->rows += pass ? "true" : "false";
+  if (!pass && detail) { a->rows += ",\"detail\":\""; a->rows += detail; a->rows += "\""; }
+  a->rows += '}';
+}
+
+void handleSelfTest() {
+  sendLocalApiHeaders();
+  SelfTestAcc acc; acc.run = 0; acc.rows.reserve(2048);
+  const int failed = plantaeSelfTest(selfTestCollect, &acc);
+  String j = "{\"ok\":";
+  j += (failed == 0) ? "true" : "false";
+  j += ",\"checks_run\":" + String(acc.run);
+  j += ",\"checks_failed\":" + String(failed);
+  j += ",\"results\":[" + acc.rows + "]}";
+  server.send(200, "application/json", j);
 }
 
 void handleSaveLogo() {
@@ -8558,30 +8548,6 @@ static int precisionFitCandidates(uint8_t plantIdx, const int* pts, int n,
   return found;
 }
 
-// Predict R using explicit model parameters, without touching global state.
-static float precisionPredictWith(uint8_t kind, float A, float B, float vppMv) {
-  if (!isfinite(vppMv) || vppMv <= 0.0f) return -1.0f;
-  float r = -1.0f;
-  switch (kind) {
-    case PMODEL_DIVIDER:
-      if (!(A > vppMv)) return -1.0f;
-      r = B * vppMv / (A - vppMv);
-      break;
-    case PMODEL_SERIES:
-      r = (A / vppMv) - B;
-      break;
-    case PMODEL_POWER:
-      if (!(A > 0.0f) || fabsf(B) < 1e-6f) return -1.0f;
-      r = powf(vppMv / A, 1.0f / B);
-      break;
-    case PMODEL_LINEAR:
-      if (!(A > 0.0f)) return -1.0f;
-      r = (vppMv - B) / A;
-      break;
-    default: return -1.0f;
-  }
-  return (isfinite(r) && r > 0.0f) ? r : -1.0f;
-}
 
 // Log-linear interpolation across a subset -- i.e. the ORIGINAL resolver,
 // evaluated here so it can compete fairly against the fitted models.
@@ -8900,28 +8866,12 @@ static void precisionComputeSigma(uint8_t plantIdx, float vppMv,
       strcmp(precisionResolveMethod[plantIdx], "model") == 0) {
     const float A = precisionModelA[plantIdx];
     const float B = precisionModelB[plantIdx];
-    float dRdV = NAN;
-    switch (precisionModelKind[plantIdx]) {
-      case PMODEL_DIVIDER: {          // R = B*V/(A-V)  ->  dR/dV = A*B/(A-V)^2
-        const float d = A - vppMv;
-        if (d > 1e-6f) dRdV = (A * B) / (d * d);
-        break;
-      }
-      case PMODEL_SERIES:             // R = A/V - B    ->  dR/dV = -A/V^2
-        dRdV = -A / (vppMv * vppMv);
-        break;
-      case PMODEL_POWER:              // R = (V/A)^(1/B) -> dR/dV = R/(B*V)
-        if (fabsf(B) > 1e-6f) dRdV = resolvedOhms / (B * vppMv);
-        break;
-      case PMODEL_LINEAR:             // R = (V-B)/A    -> dR/dV = 1/A
-        // Constant, and that is the entire point. The divider case above
-        // squares (A - V) in the denominator, so its uncertainty runs away
-        // exactly where the readings are largest. Here a millivolt of noise
-        // is worth the same number of ohms at 100 k as it is at 10 k.
-        if (A > 0.0f) dRdV = 1.0f / A;
-        break;
-      default: break;
-    }
+    // The four slopes are in plantae_math.h so tests/test_math.cpp can
+    // pin them. The LINEAR case being a constant 1/A -- rather than the
+    // divider's runaway A*B/(A-V)^2 -- is the whole case for the current
+    // source, so it is worth having a test that fails if it ever changes.
+    const float dRdV = precisionDRdVWith(precisionModelKind[plantIdx],
+                                         A, B, vppMv, resolvedOhms);
     if (isfinite(dRdV)) {
       const float sOhm = fabsf(dRdV) * sigmaV;
       precisionSigmaOhm[plantIdx] = sOhm;
@@ -11497,6 +11447,7 @@ void setup() {
 
   server.on("/", handleRoot);
   server.on("/logo", handleLogo);
+  server.on("/selftest", handleSelfTest);
   server.on("/save_logo", HTTP_POST, handleSaveLogo);
   server.on("/data", handleData);
   server.on("/live", handleLiveData);
