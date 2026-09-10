@@ -736,6 +736,23 @@ bool     driftRefRejected  = false;     // last ratio was outside the sane band
 // +16.3 %, and that fabricated correction was then applied to every other
 // node. A drift corrector that learns from disturbed data is worse than no
 // corrector at all, because it is confidently wrong.
+// -------------------------------------------------------------
+// Warm-up gate
+// -------------------------------------------------------------
+// Measured, not assumed. The same 300 ms coherent window on a fixed 33 k
+// reference gave 37-40 % worse scatter at 189 s uptime than at 378 s
+// (F = 2.60 and 2.88, p = 3.0e-4 and 7.7e-5). The instrument is still
+// settling and NOTHING IN THE READING SHOWS IT: vpp looks clean, sigma
+// looks plausible, isfinite() passes. Only the clock knows.
+//
+// So every reading carries the flag and the analysis decides. The firmware
+// deliberately does NOT suppress these readings -- a suppressed reading is
+// an invisible gap, and an invisible gap is the kind of thing that gets
+// explained away later. Publish it, mark it, exclude it downstream.
+#define WARMUP_SETTLE_MS     600000UL   // 10 min
+static inline bool warmUpAt(uint32_t uptimeMs) { return uptimeMs < WARMUP_SETTLE_MS; }
+static inline bool warmUpNow()                 { return warmUpAt(millis()); }
+
 #define DRIFT_SETTLE_MS      8000UL
 #define DRIFT_MIN_QUALITY    90.0f
 uint32_t driftSettleUntilMs = 0;
@@ -1493,6 +1510,8 @@ header{position:sticky;top:0;z-index:100;padding:12px 0 4px;
     border:1px solid var(--line);border-radius:var(--r-full);padding:8px 18px;
     display:flex;justify-content:space-between;align-items:center;gap:10px;box-shadow:var(--shadow)}
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
+.warmbar{display:flex;flex-direction:column;gap:3px;margin:12px 0 0;padding:11px 16px;border:1px solid #fcd34d;background:#fffbeb;border-radius:14px;color:#78350f;font-size:.78rem;line-height:1.45}
+.warmbar b{font-weight:800}
 .mk{width:36px;height:36px;display:grid;place-items:center;flex:none}
 .mk svg{width:36px;height:36px;display:block}
 .hd b{font-size:1.15rem;font-weight:900;color:var(--title);letter-spacing:-.5px}
@@ -1655,6 +1674,15 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
 <body>
 
 <div class="ribbon"><b>Device</b><span>On-device console &middot; this Plantae unit only</span></div>
+
+<!-- Warm-up notice. Measured: the first ten minutes after power-up carry
+     37-40 % worse scatter with nothing in the reading to show it. The
+     numbers stay on screen -- hiding them would teach nobody anything --
+     but the page says plainly that they are not yet trustworthy. -->
+<div class="wrap"><div id="warmBar" class="warmbar" hidden>
+  <b>Instrument warming up</b>
+  <span>Readings are live but noisier than normal for another <b id="warmLeft">&mdash;</b>. Measured: scatter is 37&ndash;40 % worse in the first ten minutes after power-up. Let it settle before calibrating or recording a result.</span>
+</div></div>
 
 <header><div class="wrap"><div class="hd">
   <div class="brand"><span class="mk"><svg viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'><defs><linearGradient id='pmkR' x1='12' y1='16' x2='88' y2='90' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='#4CAF50'/><stop offset='.55' stop-color='#22A891'/><stop offset='1' stop-color='#1E9CE0'/></linearGradient><linearGradient id='pmkL' x1='82' y1='17' x2='19' y2='83' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='#7AC143'/><stop offset='.5' stop-color='#3DAE6E'/><stop offset='1' stop-color='#1E9B96'/></linearGradient></defs><circle cx='50' cy='50' r='41' fill='none' stroke='url(#pmkR)' stroke-width='6'/><path d='M82 17C45 20 21 43 19 83C59 80 80 57 82 17Z' fill='url(#pmkL)' stroke='#ffffff' stroke-width='2.6' stroke-linejoin='round'/><path d='M82 17C80 57 59 80 19 83C46 66 68 44 82 17Z' fill='#ffffff' fill-opacity='.16'/><polyline points='25,63 36,63 40,56 44,72 49,37 54,67 58,58 72,58' fill='none' stroke='#ffffff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/></svg></span><b>Plantae</b><i class="sub">Device</i></div>
@@ -2546,6 +2574,14 @@ function renderFleet(nodes){
 function tick(){
  get('/live',function(d){
   $('netDot').className='dot'+(d.ok?' on':'');
+  var wb=$('warmBar');
+  if(wb){
+   wb.hidden = !d.warm_up;
+   if(d.warm_up){
+    var s=Math.max(0,Math.round((d.warmup_remaining_ms||0)/1000));
+    $('warmLeft').textContent = s>=60 ? (Math.floor(s/60)+' min '+(s%60)+' s') : (s+' s');
+   }
+  }
   liveRefNode = (d.drift_ref_node!=null) ? +d.drift_ref_node : -1;
   var nodes=d.nodes||[];
 
@@ -4363,6 +4399,8 @@ static String buildObservationFeatures(uint8_t n) {
   j += ",\"soil_pct\":";        j += (soilSensorPresent && currentSoilPercent >= 0) ? String(currentSoilPercent) : String("null");
   j += ",\"temperature_c\":";   j += isfinite(currentTemperatureC) ? String(currentTemperatureC, 2) : String("null");
   j += ",\"temperature_source\":\"" + temperatureSource + "\"";
+  j += ",\"warm_up\":"; j += warmUpNow() ? "true" : "false";
+  j += ",\"uptime_ms\":" + String(millis());
   j += ",\"drive_hz\":" + String(cfgDriveHz);
   j += ",\"firmware\":\"" + String(PLANTAE_FIRMWARE_VERSION) + "\"";
   j += "}";
@@ -4703,6 +4741,8 @@ void handleConfig() {
   j += ",\"temperature_c\":";
   j += isfinite(currentTemperatureC) ? String(currentTemperatureC, 2) : String("null");
   j += ",\"temperature_source\":\"" + temperatureSource + "\"";
+  j += ",\"warm_up\":"; j += warmUpNow() ? "true" : "false";
+  j += ",\"uptime_ms\":" + String(millis());
   j += ",\"ntc_ohm\":";
   j += isfinite(currentNtcOhm) ? String(currentNtcOhm, 0) : String("null");
   j += ",\"changed\":" + String(changed ? "true" : "false");
@@ -5298,6 +5338,9 @@ void handleLiveData() {
   json += ",\"drift_gain\":" + String(driftGain, 5);
   json += ",\"drift_pct\":" + String((driftGain - 1.0f) * 100.0f, 3);
   json += ",\"drift_active\":" + String(driftActive() ? "true" : "false");
+  json += ",\"warm_up\":" + String(warmUpNow() ? "true" : "false");
+  json += ",\"warmup_remaining_ms\":" + String(
+            warmUpNow() ? (uint32_t)(WARMUP_SETTLE_MS - millis()) : 0UL);
   json += ",\"server_uptime_ms\":" + String(millis());
   json += ",\"nodes\":[";
 
@@ -5376,6 +5419,7 @@ void handleLiveData() {
     json += ",\"temperature_c\":";
     json += isfinite(currentTemperatureC) ? String(currentTemperatureC, 2) : String("null");
     json += ",\"temperature_source\":\"" + temperatureSource + "\"";
+    json += ",\"warm_up\":"; json += warmUpNow() ? "true" : "false";
     json += ",\"temperature_candidate_c\":";
     json += isfinite(currentNtcCandidateC) ? String(currentNtcCandidateC, 2) : String("null");
     json += ",\"temp_sensor_fitted\":" + String(cfgTempSensorFitted ? "true" : "false");
@@ -9272,6 +9316,8 @@ bool journalUploadBatch() {
     rows += ",\"test_frequency_hz\":" + String(cfgDriveHz);
     rows += ",\"precision_calibration_version\":" + String(precisionCalibrationVersion);
     rows += ",\"device_uptime_ms\":" + String(r.uptimeMs);
+    rows += ",\"warm_up\":";
+    rows += warmUpAt(r.uptimeMs) ? "true" : "false";
     rows += ",\"measured_at\":";
     rows += (stamp > 1700000000) ? ("\"" + isoUtcFromEpoch(stamp) + "\"") : String("null");
     rows += ",\"extra\":{\"backfilled\":true}}";
@@ -9313,6 +9359,69 @@ bool journalUploadBatch() {
   journalSaveOffset();
   journalRotateIfDrained();
   return true;
+}
+
+// -------------------------------------------------------------
+// Provenance
+// -------------------------------------------------------------
+// This firmware already refuses to publish a zero in place of a number it
+// does not have -- stressJson(), noveltyJson() and plantTrendsJson() all
+// send null rather than 0, and that discipline is done.
+//
+// What null CANNOT say is WHY. "Not enough history yet", "no sensor
+// fitted", "sensor reading but unconfirmed", "instrument still warming
+// up" and "could not be produced this cycle" all arrive at the dashboard
+// as the same four letters, and the dashboard has been reconstructing the
+// difference from companion fields scattered across the row. That guess is
+// where invented numbers have come from every single time.
+//
+// One object, one word per quantity. The cloud reads the word; it never
+// infers. temperature_source proved the pattern -- this generalises it.
+//
+//   "measured"    came off the ADC this cycle
+//   "derived"     computed from measurements, every input valid
+//   "degraded"    produced, but an input was unconfirmed or substituted
+//   "warming_up"  instrument inside WARMUP_SETTLE_MS -- see the gate above
+//   "not_yet"     needs more history than exists so far
+//   "no_sensor"   hardware not fitted
+//   "unavailable" could not be produced this cycle
+static String provenanceJson(uint8_t n, bool zValid, bool zComp25Valid, uint32_t uptimeMs) {
+  if (n >= MAX_PLANTS) return String("{}");
+  const bool warm = warmUpAt(uptimeMs);
+
+  // Impedance itself. Warm-up does not make it absent, it makes it worse --
+  // so the value still ships and the word says how much to trust it.
+  const char* zSrc = !zValid ? "unavailable" : (warm ? "warming_up" : "measured");
+
+  // 25 C-referred impedance is only a real correction if a human confirmed
+  // the thermistor is physically fitted. An unconfirmed NTC once read a
+  // rock-steady 64.5 C and inflated this field by 79 %; it passed every
+  // finite/stability check there is. Hence "degraded", never "derived".
+  const char* zcSrc;
+  if (!zComp25Valid)                                    zcSrc = "unavailable";
+  else if (!cfgTempSensorFitted)                        zcSrc = "degraded";
+  else if (temperatureSource == "ntc_a3")               zcSrc = "derived";
+  else                                                  zcSrc = "degraded";
+
+  const char* tSrc;
+  if (temperatureSource == "ntc_a3")                    tSrc = "measured";
+  else if (temperatureSource == "manual")               tSrc = "degraded";
+  else if (temperatureSource == "unconfirmed")          tSrc = "degraded";
+  else                                                  tSrc = "no_sensor";
+
+  const char* stressSrc = (baselineCount[n] < BASELINE_MIN_SAMPLES) ? "not_yet"
+                        : (warm ? "warming_up" : "derived");
+  const char* novSrc    = (mlSamples[n] < ML_MIN_LEARN) ? "not_yet" : "derived";
+  const char* soilSrc   = soilSensorPresent ? "measured" : "no_sensor";
+
+  String j = "{\"impedance_ohm\":\"";        j += zSrc;
+  j += "\",\"impedance_z_comp25\":\"";       j += zcSrc;
+  j += "\",\"temperature_c\":\"";            j += tSrc;
+  j += "\",\"stress_pct\":\"";               j += stressSrc;
+  j += "\",\"novelty\":\"";                  j += novSrc;
+  j += "\",\"soil_moisture\":\"";            j += soilSrc;
+  j += "\"}";
+  return j;
 }
 
 void pushTelemetryToSupabase() {
@@ -9467,6 +9576,8 @@ void pushTelemetryToSupabase() {
     rows += ",\"ml_ready\":" + String(mlSamples[i] >= ML_MIN_LEARN ? "true" : "false");
     rows += ",\"soil_present\":";
     rows += soilSensorPresent ? "true" : "false";
+    rows += ",\"provenance\":" + provenanceJson(
+              i, zValid, zValid && isfinite(snap[i].zComp25), snap[i].uptime);
     rows += "}";
     rows += ",\"adc_saturated\":";
     rows += snap[i].saturated ? "true" : "false";
@@ -9486,6 +9597,8 @@ void pushTelemetryToSupabase() {
     if (snap[i].measuredEpoch > 1700000000) rows += ",\"measured_at\":\"" + isoUtcFromEpoch(snap[i].measuredEpoch) + "\"";
     else rows += ",\"measured_at\":null";
     rows += ",\"device_uptime_ms\":" + String(snap[i].uptime);
+    rows += ",\"warm_up\":";
+    rows += warmUpAt(snap[i].uptime) ? "true" : "false";
     rows += "}";
   }
   rows += "]";
