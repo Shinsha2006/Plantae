@@ -1,0 +1,1297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Plantae Cloud &bull; Agricultural Fleet &amp; Bio-Telemetry Hub</title>
+  <meta name="plantae-build" content="CLOUD-V3-LIVE">
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <style>
+    :root {
+      --bg-main: #f8fafc;
+      --bg-card: #ffffff;
+      --bg-card-sub: #f1f5f9;
+      --border-color: #e2e8f0;
+      --accent-green: #059669;
+      --accent-leaf: #10b981;
+      --healthy: #16a34a;
+      --warning: #d97706;
+      --danger: #dc2626;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --calc-color: #0284c7;
+      --soil-color: #ea580c;
+      --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: var(--font-family); -webkit-tap-highlight-color: transparent; }
+    body { background-color: var(--bg-main); color: var(--text-main); min-height: 100vh; padding: 12px; display: flex; flex-direction: column; align-items: center; overflow-x: hidden; }
+    .container { width: 100%; max-width: 1160px; display: flex; flex-direction: column; gap: 12px; }
+
+    /* ---------- AUTH GATE ---------- */
+    #authGate {
+      position: fixed; inset: 0;
+      background: radial-gradient(circle at center, #ffffff 0%, #ecfdf5 100%);
+      z-index: 999999; display: flex; justify-content: center; align-items: center; padding: 16px;
+      transition: opacity .3s ease, visibility .3s ease;
+    }
+    #authGate.hidden { opacity: 0; visibility: hidden; }
+    .auth-card {
+      background: var(--bg-card); width: 100%; max-width: 440px; border-radius: 16px;
+      border: 1px solid var(--border-color); padding: 32px 24px; box-shadow: 0 15px 40px rgba(5,150,105,.12);
+      text-align: center; display: flex; flex-direction: column; gap: 14px;
+    }
+    .auth-logo {
+      width: 72px; height: 72px; border-radius: 50%; border: 3px solid var(--accent-green);
+      background: #fff; margin: 0 auto; display: flex; align-items: center; justify-content: center;
+      font-size: 2rem;
+    }
+    .auth-title { font-size: 1.8rem; font-weight: 900; color: var(--accent-green); letter-spacing: .5px; }
+    .auth-tagline { font-size: .85rem; color: var(--text-muted); font-style: italic; margin-top: -8px; }
+    .auth-desc {
+      background: var(--bg-card-sub); border: 1px solid var(--border-color); border-radius: 10px;
+      padding: 12px; font-size: .8rem; line-height: 1.45; text-align: left;
+    }
+    .auth-tabs { display: flex; gap: 6px; }
+    .auth-tab {
+      flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border-color);
+      background: #fff; font-weight: 700; font-size: .82rem; cursor: pointer; color: var(--text-muted);
+    }
+    .auth-tab.active { background: var(--accent-green); border-color: var(--accent-green); color: #fff; }
+    .field { display: flex; flex-direction: column; gap: 4px; text-align: left; }
+    .field label { font-size: .74rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .4px; }
+    .field input, .field select {
+      padding: 10px; border-radius: 8px; border: 1px solid var(--border-color);
+      font-size: .9rem; background: #fff; color: var(--text-main); width: 100%;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-green), #047857); color: #fff; border: none;
+      padding: 12px; border-radius: 10px; font-size: .95rem; font-weight: 800; cursor: pointer;
+    }
+    .btn-primary:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-google {
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      background: #fff; color: var(--text-main); border: 1px solid var(--border-color);
+      padding: 11px; border-radius: 10px; font-size: .9rem; font-weight: 700; cursor: pointer;
+    }
+    .btn-google:hover { background: #f8fafc; }
+    .auth-divider { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: .72rem; }
+    .auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border-color); }
+    .auth-msg { font-size: .8rem; font-weight: 600; min-height: 1.1em; }
+    .auth-msg.err { color: var(--danger); }
+    .auth-msg.ok  { color: var(--healthy); }
+
+    /* ---------- CONFIG BANNER ---------- */
+    .config-banner {
+      background: #fef2f2; border: 1px solid rgba(220,38,38,.35); border-radius: 12px;
+      padding: 14px 16px; font-size: .84rem; line-height: 1.5; color: #7f1d1d;
+    }
+    .config-banner code { font-family: var(--mono); background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 4px; }
+
+    /* ---------- HEADER ---------- */
+    .header-card {
+      background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 12px;
+      padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+    .brand-group { display: flex; align-items: center; gap: 12px; }
+    .brand-logo-wrap {
+      width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--accent-green);
+      background: #fff; display: flex; justify-content: center; align-items: center; font-size: 1.3rem;
+    }
+    .brand h1 { font-size: 1.3rem; font-weight: 900; color: var(--accent-green); line-height: 1.1; }
+    .brand p { font-size: .74rem; color: var(--text-muted); font-style: italic; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .user-chip { font-size: .76rem; color: var(--text-muted); }
+    .nav-btn {
+      background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);
+      padding: 8px 13px; border-radius: 8px; font-weight: 700; font-size: .82rem; cursor: pointer;
+    }
+    .nav-btn:hover { color: var(--accent-green); background: var(--bg-card-sub); }
+    .nav-btn.active { background: var(--accent-green); color: #fff; border-color: var(--accent-green); }
+
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab-content { display: none; flex-direction: column; gap: 12px; }
+    .tab-content.active { display: flex; }
+
+    /* ---------- CARDS ---------- */
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border-color);
+      border-radius: 12px; padding: 14px 16px;
+    }
+    .card-title {
+      font-size: .78rem; font-weight: 900; text-transform: uppercase; letter-spacing: .6px;
+      color: var(--text-muted); margin-bottom: 10px;
+    }
+    .grid { display: grid; gap: 10px; }
+    .grid-fleet { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+    .grid-metrics { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+
+    .device-card {
+      border: 1px solid var(--border-color); border-radius: 10px; padding: 12px;
+      background: var(--bg-card-sub); cursor: pointer; transition: .15s;
+    }
+    .device-card:hover { border-color: var(--accent-leaf); }
+    .device-card.selected { border-color: var(--accent-green); background: rgba(16,185,129,.08); }
+    .device-name { font-weight: 800; font-size: .95rem; margin-bottom: 2px; }
+    .device-uuid { font-family: var(--mono); font-size: .7rem; color: var(--text-muted); word-break: break-all; }
+    .device-meta { font-size: .72rem; color: var(--text-muted); margin-top: 6px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+    .dot-on  { background: var(--healthy); box-shadow: 0 0 0 3px rgba(22,163,74,.18); }
+    .dot-off { background: #94a3b8; }
+
+    .metric {
+      background: var(--bg-card-sub); border: 1px solid var(--border-color);
+      border-radius: 10px; padding: 12px;
+    }
+    .metric-label { font-size: .7rem; font-weight: 800; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); }
+    .metric-value { font-size: 1.6rem; font-weight: 900; margin-top: 4px; line-height: 1.15; }
+    .metric-unit { font-size: .8rem; font-weight: 700; color: var(--text-muted); margin-left: 3px; }
+    .metric-sub { font-size: .72rem; color: var(--text-muted); margin-top: 3px; }
+
+    .banner { border-radius: 12px; padding: 13px 16px; border: 1px solid; font-size: .86rem; }
+    .banner-healthy { background: rgba(34,197,94,.08); border-color: rgba(34,197,94,.35); }
+    .banner-warning { background: rgba(245,158,11,.09); border-color: rgba(245,158,11,.4); }
+    .banner-danger  { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.35); }
+    .banner-open    { background: #f8fafc; border-color: #cbd5e1; }
+    .banner-title { font-weight: 900; text-transform: uppercase; font-size: .9rem; margin-bottom: 3px; }
+
+    .chip {
+      display: inline-block; padding: 2px 8px; border-radius: 20px;
+      font-size: .68rem; font-weight: 800; text-transform: uppercase; letter-spacing: .4px;
+    }
+    .chip-anchor { background: rgba(22,163,74,.15); color: #15803d; }
+    .chip-interp { background: rgba(2,132,199,.15); color: #0369a1; }
+    .chip-reject { background: rgba(220,38,38,.13); color: #b91c1c; }
+
+    table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border-color); }
+    th { font-size: .7rem; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
+    td.num { font-family: var(--mono); }
+    .table-wrap { overflow-x: auto; }
+
+    canvas { width: 100%; display: block; }
+
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+    .row > .field { flex: 1; min-width: 130px; }
+    .btn-sm {
+      padding: 9px 13px; border-radius: 8px; border: 1px solid var(--border-color);
+      background: #fff; font-weight: 700; font-size: .8rem; cursor: pointer; white-space: nowrap;
+    }
+    .btn-sm:hover { border-color: var(--accent-leaf); }
+    .btn-danger { color: var(--danger); border-color: rgba(220,38,38,.35); }
+    .muted { color: var(--text-muted); font-size: .78rem; line-height: 1.5; }
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: var(--text-main); color: #fff; padding: 11px 18px; border-radius: 9px;
+      font-size: .84rem; font-weight: 600; z-index: 99999; opacity: 0; transition: opacity .25s;
+      pointer-events: none; max-width: 90vw;
+    }
+    .toast.show { opacity: 1; }
+    .empty { padding: 26px; text-align: center; color: var(--text-muted); font-size: .85rem; }
+  </style>
+</head>
+<body>
+
+<!-- ===================== AUTH GATE ===================== -->
+<div id="authGate">
+  <div class="auth-card">
+    <div class="auth-logo">🌿</div>
+    <div>
+      <div class="auth-title">PLANTAE</div>
+      <div class="auth-tagline">Where Flora Meets Tech</div>
+    </div>
+
+    <div class="auth-desc">
+      Sign in to reach your paired Plantae hardware. Telemetry is protected by
+      row-level security &mdash; you only ever see devices claimed by your own account.
+    </div>
+
+    <div id="configWarning" style="display:none;">
+      <div class="config-banner" style="text-align:left;">
+        <b>Not configured.</b> Set <code>SUPABASE_URL</code> and
+        <code>SUPABASE_ANON_KEY</code> at the top of the script block in
+        <code>index.html</code>, using the Project URL and the
+        <b>anon / publishable</b> key from Supabase &rarr; Settings &rarr; API.
+      </div>
+    </div>
+
+    <div class="auth-tabs">
+      <button class="auth-tab active" id="tabSignIn"  onclick="setAuthMode('signin')">Sign in</button>
+      <button class="auth-tab"        id="tabSignUp"  onclick="setAuthMode('signup')">Create account</button>
+    </div>
+
+    <div class="field">
+      <label for="authEmail">Email</label>
+      <input id="authEmail" type="email" autocomplete="email" placeholder="you@farm.example">
+    </div>
+    <div class="field">
+      <label for="authPassword">Password</label>
+      <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters">
+    </div>
+
+    <div class="auth-msg" id="authMsg"></div>
+
+    <button class="btn-primary" id="authSubmit" onclick="submitAuth()">Sign in</button>
+
+    <div class="auth-divider">or</div>
+
+    <button class="btn-google" onclick="signInWithGoogle()">
+      <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+        <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.7 30.2.5 24 .5 14.6.5 6.5 5.9 2.6 13.8l7.8 6.1C12.3 13.9 17.6 9.5 24 9.5z"/>
+        <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-2.8-.4-4.1H24v7.8h12.7c-.3 2.1-1.6 5.2-4.7 7.3l7.6 5.9c4.5-4.2 6.9-10.3 6.9-16.9z"/>
+        <path fill="#FBBC05" d="M10.4 28.4c-.5-1.5-.8-3.1-.8-4.9s.3-3.4.8-4.9l-7.8-6.1C.9 15.7 0 19.7 0 23.5s.9 7.8 2.6 11l7.8-6.1z"/>
+        <path fill="#34A853" d="M24 47.5c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2 1.4-4.8 2.4-8.3 2.4-6.4 0-11.7-4.4-13.6-10.3l-7.8 6.1C6.5 42.1 14.6 47.5 24 47.5z"/>
+      </svg>
+      Continue with Google
+    </button>
+  </div>
+</div>
+
+<!-- ===================== APP ===================== -->
+<div class="container" id="app" style="display:none;">
+
+  <div class="header-card">
+    <div class="brand-group">
+      <div class="brand-logo-wrap">🌿</div>
+      <div class="brand">
+        <h1>PLANTAE CLOUD</h1>
+        <p>Agricultural Fleet &amp; Bio-Telemetry Hub</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span class="user-chip" id="userChip"></span>
+      <button class="nav-btn" onclick="signOut()">Sign out</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="nav-btn active" data-tab="fleet"   onclick="showTab('fleet')">Fleet</button>
+    <button class="nav-btn"        data-tab="live"    onclick="showTab('live')">Live</button>
+    <button class="nav-btn"        data-tab="chart"   onclick="showTab('chart')">Chart</button>
+    <button class="nav-btn"        data-tab="control" onclick="showTab('control')">Control</button>
+    <button class="nav-btn"        data-tab="data"    onclick="showTab('data')">Data</button>
+  </div>
+
+  <!-- ---------- FLEET ---------- -->
+  <div class="tab-content active" id="tab-fleet">
+    <div class="card">
+      <div class="card-title">Pair new hardware</div>
+      <div class="muted" style="margin-bottom:10px;">
+        Join the <b>Plantae-Hub</b> Wi-Fi access point, open <b>http://192.168.4.1</b>,
+        and copy the Device UUID and pairing token from the Cloud tab.
+        The token is only shown while you are connected to the device's own access point.
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="claimId">Device UUID</label>
+          <input id="claimId" placeholder="PLT-XXXXXXXXXXXX" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="claimToken">Pairing token</label>
+          <input id="claimToken" placeholder="SEC-…" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="claimName">Name</label>
+          <input id="claimName" placeholder="Greenhouse A">
+        </div>
+        <button class="btn-sm" onclick="claimDevice()">Pair device</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">My devices</div>
+      <div class="grid grid-fleet" id="fleetGrid"></div>
+    </div>
+  </div>
+
+  <!-- ---------- LIVE ---------- -->
+  <div class="tab-content" id="tab-live">
+    <div class="card">
+      <div class="row">
+        <div class="field">
+          <label for="nodeSelect">Node</label>
+          <select id="nodeSelect" onchange="onNodeChange()"></select>
+        </div>
+        <button class="btn-sm" onclick="refreshLive()">Refresh</button>
+        <span class="muted" id="liveStamp" style="align-self:center;"></span>
+      </div>
+    </div>
+
+    <div id="verdictBanner" class="banner banner-open">
+      <div class="banner-title">Awaiting telemetry</div>
+      <div>Select a device on the Fleet tab.</div>
+    </div>
+
+    <div class="grid grid-metrics">
+      <div class="metric">
+        <div class="metric-label">Stem bio-impedance</div>
+        <div class="metric-value" id="mZ">&mdash;</div>
+        <div class="metric-sub" id="mZSub">&nbsp;</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Soil wetness</div>
+        <div class="metric-value" id="mSoil">&mdash;</div>
+        <div class="metric-sub">Root matrix, calibrated 0&ndash;100%</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Measurement quality</div>
+        <div class="metric-value" id="mQuality">&mdash;</div>
+        <div class="metric-sub" id="mQualitySub">&nbsp;</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Contact integrity</div>
+        <div class="metric-value" id="mContact">&mdash;</div>
+        <div class="metric-sub" id="mContactSub">Electrode drift vs. baseline</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Measurement provenance</div>
+      <div class="table-wrap">
+        <table>
+          <tbody id="provenanceBody">
+            <tr><td colspan="2" class="empty">No reading yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" id="notMeasuredCard">
+      <div class="card-title">Not measured by this hardware</div>
+      <div class="muted">
+        <b>Membrane capacitance (Cm)</b> and <b>phase angle (&theta;)</b> are part of the
+        Plantae design but are <b>not produced by the current firmware</b>. The acquisition
+        path takes a median-split of sorted ADC samples, which discards the timing
+        information phase is derived from, and the ADS1115 tops out at 860&nbsp;SPS &mdash;
+        far below what the 5&nbsp;kHz / 50&nbsp;kHz dielectric measurements would need.
+        They are shown nowhere in this dashboard rather than being shown as zero.
+        Delivering them needs phase-sensitive detection, most simply an AD5933
+        impedance converter on the existing I&sup2;C bus.
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- CHART ---------- -->
+  <div class="tab-content" id="tab-chart">
+    <div class="card">
+      <div class="row">
+        <div class="field">
+          <label for="bucketSelect">Candle width</label>
+          <select id="bucketSelect" onchange="loadChart()">
+            <option value="5 seconds">5 seconds</option>
+            <option value="1 minute" selected>1 minute</option>
+            <option value="5 minutes">5 minutes</option>
+            <option value="15 minutes">15 minutes</option>
+            <option value="1 hour">1 hour</option>
+            <option value="6 hours">6 hours</option>
+            <option value="1 day">1 day</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="rangeSelect">Range</label>
+          <select id="rangeSelect" onchange="loadChart()">
+            <option value="1">Last hour</option>
+            <option value="24" selected>Last 24 hours</option>
+            <option value="168">Last 7 days</option>
+            <option value="720">Last 30 days</option>
+          </select>
+        </div>
+        <button class="btn-sm" onclick="loadChart()">Reload</button>
+        <button class="btn-sm" onclick="exportChartPng()">Export PNG</button>
+      </div>
+      <div class="muted" style="margin-top:8px;">
+        Candles are aggregated in PostgreSQL by <code>get_device_telemetry_buckets</code>,
+        so a 30-day view costs one small response instead of a million rows.
+      </div>
+    </div>
+    <div class="card">
+      <canvas id="chartCanvas" height="380"></canvas>
+      <div class="muted" id="chartStatus" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <!-- ---------- CONTROL ---------- -->
+  <div class="tab-content" id="tab-control">
+    <div class="card">
+      <div class="card-title">Remote hardware control</div>
+      <div class="muted" style="margin-bottom:12px;">
+        Commands are queued in Supabase and leased atomically by the device on its next
+        poll (every 5&nbsp;s). A command that is never acknowledged is retried until its
+        lease lapses, and is abandoned after 5 attempts.
+      </div>
+
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field">
+          <label for="cmdLogInterval">Flash log interval</label>
+          <select id="cmdLogInterval">
+            <option value="5">5 seconds</option>
+            <option value="10" selected>10 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60">60 seconds</option>
+          </select>
+        </div>
+        <button class="btn-sm" onclick="sendCommand('set_log_interval', { seconds: Number(el('cmdLogInterval').value) })">Apply</button>
+      </div>
+
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field">
+          <label for="cmdAlpha">EWMA damping (&alpha;)</label>
+          <input id="cmdAlpha" type="number" step="0.01" min="0.01" max="0.99" value="0.15">
+        </div>
+        <button class="btn-sm" onclick="sendCommand('set_alpha', { alpha: Number(el('cmdAlpha').value) })">Apply</button>
+      </div>
+
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field">
+          <label for="cmdTempC">Ambient temperature (&deg;C)</label>
+          <input id="cmdTempC" type="number" step="0.1" min="-40" max="85" placeholder="e.g. 24.5">
+        </div>
+        <div class="field">
+          <label for="cmdTempCoeff">Coefficient (/&deg;C)</label>
+          <input id="cmdTempCoeff" type="number" step="0.001" min="-0.1" max="0.1" value="0.020">
+        </div>
+        <button class="btn-sm" onclick="sendTempCommand()">Apply</button>
+      </div>
+      <div class="muted" style="margin-bottom:14px;">
+        No temperature sensor is fitted, so impedance is uncompensated by default.
+        Supplying a reading here lets the firmware normalise Z to 25&nbsp;&deg;C and tag it
+        <code>temperature_source = manual</code>. Sap conduction moves roughly
+        2&nbsp;%/&deg;C &mdash; the same size as the dehydration signal &mdash; so an
+        uncompensated diurnal temperature swing looks exactly like a diurnal water swing.
+      </div>
+
+      <div class="row">
+        <button class="btn-sm" onclick="sendCommand('set_cloud_sync', { enabled: true })">Enable cloud sync</button>
+        <button class="btn-sm" onclick="sendCommand('set_cloud_sync', { enabled: false })">Disable cloud sync</button>
+        <button class="btn-sm" onclick="sendCommand('request_calibration_upload', {})">Back up calibration</button>
+        <button class="btn-sm btn-danger" onclick="confirmReboot()">Reboot device</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Command history</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Queued</th><th>Command</th><th>Attempts</th><th>Status</th><th>Result</th></tr></thead>
+          <tbody id="commandBody"><tr><td colspan="5" class="empty">No commands yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- DATA ---------- -->
+  <div class="tab-content" id="tab-data">
+    <div class="card">
+      <div class="card-title">Export</div>
+      <div class="row">
+        <div class="field">
+          <label for="exportRows">Rows</label>
+          <select id="exportRows">
+            <option value="500">500</option>
+            <option value="2000" selected>2000</option>
+            <option value="10000">10000</option>
+          </select>
+        </div>
+        <button class="btn-sm" onclick="exportData('csv')">Download CSV</button>
+        <button class="btn-sm" onclick="exportData('json')">Download JSON</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Stored calibration curve</div>
+      <div class="muted" style="margin-bottom:10px;">
+        Backed up from device NVS. Without this, reflashing the board destroys the
+        reference-resistor curve and every reading becomes uninterpretable until it is
+        recaptured by hand.
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Node</th><th>Reference &Omega;</th><th>Vpp (mV)</th><th>Quality</th><th>Captured</th></tr></thead>
+          <tbody id="calBody"><tr><td colspan="5" class="empty">No calibration backed up yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Recent readings</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Node</th><th>Z (&Omega;)</th><th>&sigma;</th><th>Method</th><th>Soil</th><th>Quality</th></tr>
+          </thead>
+          <tbody id="recentBody"><tr><td colspan="7" class="empty">No telemetry yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* =========================================================================
+   CONFIGURATION
+
+   Replace both values with your own project's. The anon key is designed to be
+   public and is safe in client-side code -- it grants nothing on its own,
+   because every table in schema v3 is protected by row-level security and all
+   writes go through security-definer RPCs.
+
+   Supabase dashboard -> Project Settings -> API
+   ========================================================================= */
+var SUPABASE_URL      = "https://mcwajvtxxkhksbdxnplk.supabase.co";
+var SUPABASE_ANON_KEY = "sb_publishable_l54wcylv2cIkrZHO1fjPmQ_Y069DSyz";
+
+/* ========================================================================= */
+
+var supabaseClient = null;
+var currentUser    = null;
+var devices        = [];
+var selectedDevice = null;
+var nodeCount      = 2;
+var currentNode    = 0;
+var latestByNode   = {};
+var realtimeChan   = null;
+var chartRows      = [];
+
+function el(id) { return document.getElementById(id); }
+
+function toast(msg, ms) {
+  var t = el('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(function () { t.classList.remove('show'); }, ms || 3000);
+}
+
+function looksConfigured() {
+  return SUPABASE_ANON_KEY &&
+         SUPABASE_ANON_KEY.indexOf('PASTE_YOUR') !== 0 &&
+         SUPABASE_ANON_KEY.length > 40 &&
+         SUPABASE_URL.indexOf('http') === 0;
+}
+
+/* ------------------------- AUTH ------------------------- */
+
+var authMode = 'signin';
+
+function setAuthMode(mode) {
+  authMode = mode;
+  el('tabSignIn').classList.toggle('active', mode === 'signin');
+  el('tabSignUp').classList.toggle('active', mode === 'signup');
+  el('authSubmit').textContent = (mode === 'signin') ? 'Sign in' : 'Create account';
+  el('authPassword').setAttribute('autocomplete', mode === 'signin' ? 'current-password' : 'new-password');
+  authMessage('');
+}
+
+function authMessage(text, kind) {
+  var m = el('authMsg');
+  m.textContent = text || '';
+  m.className = 'auth-msg' + (kind ? ' ' + kind : '');
+}
+
+async function submitAuth() {
+  if (!supabaseClient) { authMessage('Supabase is not configured.', 'err'); return; }
+
+  var email = el('authEmail').value.trim();
+  var pass  = el('authPassword').value;
+
+  if (!email || !pass) { authMessage('Email and password are required.', 'err'); return; }
+  if (pass.length < 6) { authMessage('Password must be at least 6 characters.', 'err'); return; }
+
+  el('authSubmit').disabled = true;
+  authMessage('Working…');
+
+  try {
+    var res;
+    if (authMode === 'signin') {
+      res = await supabaseClient.auth.signInWithPassword({ email: email, password: pass });
+    } else {
+      res = await supabaseClient.auth.signUp({ email: email, password: pass });
+    }
+
+    if (res.error) {
+      authMessage(res.error.message, 'err');
+    } else if (authMode === 'signup' && res.data && res.data.user && !res.data.session) {
+      authMessage('Account created. Check your email to confirm, then sign in.', 'ok');
+      setAuthMode('signin');
+    } else {
+      await onSignedIn();
+    }
+  } catch (e) {
+    authMessage(String(e && e.message ? e.message : e), 'err');
+  } finally {
+    el('authSubmit').disabled = false;
+  }
+}
+
+async function signInWithGoogle() {
+  if (!supabaseClient) { authMessage('Supabase is not configured.', 'err'); return; }
+  try {
+    var r = await supabaseClient.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin + window.location.pathname }
+    });
+    if (r.error) authMessage(r.error.message, 'err');
+  } catch (e) {
+    authMessage(String(e), 'err');
+  }
+}
+
+async function signOut() {
+  if (realtimeChan) { try { await supabaseClient.removeChannel(realtimeChan); } catch (e) {} realtimeChan = null; }
+  if (supabaseClient) await supabaseClient.auth.signOut();
+  currentUser = null;
+  selectedDevice = null;
+  el('app').style.display = 'none';
+  el('authGate').classList.remove('hidden');
+}
+
+async function checkSession() {
+  if (!supabaseClient) return;
+  var r = await supabaseClient.auth.getSession();
+  if (r.data && r.data.session) await onSignedIn();
+}
+
+async function onSignedIn() {
+  var r = await supabaseClient.auth.getUser();
+  currentUser = r.data ? r.data.user : null;
+  if (!currentUser) return;
+
+  el('userChip').textContent = currentUser.email || currentUser.id;
+  el('authGate').classList.add('hidden');
+  el('app').style.display = 'flex';
+
+  await loadFleet();
+}
+
+/* ------------------------- FLEET ------------------------- */
+
+async function loadFleet() {
+  var r = await supabaseClient.rpc('list_my_plantae_devices');
+  if (r.error) { toast('Could not load devices: ' + r.error.message); return; }
+
+  devices = r.data || [];
+  renderFleet();
+
+  if (!selectedDevice && devices.length > 0) {
+    await selectDevice(devices[0].device_id);
+  } else if (devices.length === 0) {
+    el('fleetGrid').innerHTML =
+      '<div class="empty">No devices paired yet. Use the form above to pair your first Plantae hub.</div>';
+  }
+}
+
+function renderFleet() {
+  var grid = el('fleetGrid');
+  if (!devices.length) {
+    grid.innerHTML = '<div class="empty">No devices paired yet.</div>';
+    return;
+  }
+
+  grid.innerHTML = devices.map(function (d) {
+    var online = d.is_online;
+    var seen = d.last_telemetry_at ? new Date(d.last_telemetry_at).toLocaleString() : 'never';
+    return '' +
+      '<div class="device-card' + (selectedDevice === d.device_id ? ' selected' : '') + '"' +
+      '     onclick="selectDevice(\'' + d.device_id + '\')">' +
+        '<div class="device-name">' +
+          '<span class="dot ' + (online ? 'dot-on' : 'dot-off') + '"></span>' +
+          escapeHtml(d.device_name) +
+        '</div>' +
+        '<div class="device-uuid">' + escapeHtml(d.device_id) + '</div>' +
+        '<div class="device-meta">' +
+          (online ? 'Online' : 'Offline') +
+          ' &middot; ' + Number(d.telemetry_count || 0).toLocaleString() + ' readings' +
+          '<br>Last telemetry: ' + seen +
+          (d.firmware_version ? '<br>Firmware: ' + escapeHtml(d.firmware_version) : '') +
+        '</div>' +
+        '<div style="margin-top:8px; display:flex; gap:6px;">' +
+          '<button class="btn-sm" onclick="event.stopPropagation(); renameDevice(\'' + d.device_id + '\')">Rename</button>' +
+          '<button class="btn-sm btn-danger" onclick="event.stopPropagation(); unlinkDevice(\'' + d.device_id + '\')">Unlink</button>' +
+        '</div>' +
+      '</div>';
+  }).join('');
+}
+
+async function claimDevice() {
+  var id    = el('claimId').value.trim().toUpperCase();
+  var token = el('claimToken').value.trim().toUpperCase();
+  var name  = el('claimName').value.trim() || 'Plantae Device';
+
+  if (!/^PLT-[0-9A-F]{12}$/.test(id)) { toast('Device UUID must look like PLT-XXXXXXXXXXXX'); return; }
+  if (!/^SEC-[0-9A-F]{32}$/.test(token)) {
+    toast('Pairing token must be SEC- followed by 32 hex characters. Connect to the Plantae-Hub access point to see the full token.');
+    return;
+  }
+
+  var r = await supabaseClient.rpc('claim_plantae_device', {
+    p_device_id: id, p_device_name: name, p_device_token: token
+  });
+
+  if (r.error) { toast('Pairing failed: ' + r.error.message, 5000); return; }
+
+  toast('Device paired.');
+  el('claimId').value = ''; el('claimToken').value = ''; el('claimName').value = '';
+  await loadFleet();
+}
+
+async function renameDevice(deviceId) {
+  var name = prompt('New name for this device:');
+  if (!name) return;
+  var r = await supabaseClient.rpc('rename_my_plantae_device', {
+    p_device_id: deviceId, p_new_name: name
+  });
+  if (r.error) { toast('Rename failed: ' + r.error.message); return; }
+  toast('Renamed.');
+  await loadFleet();
+}
+
+async function unlinkDevice(deviceId) {
+  if (!confirm('Unlink ' + deviceId + '?\n\nTelemetry already recorded is kept, but the device stops being yours and any queued commands are discarded.')) return;
+  var r = await supabaseClient.rpc('delete_my_plantae_device', { p_device_id: deviceId });
+  if (r.error) { toast('Unlink failed: ' + r.error.message); return; }
+  if (selectedDevice === deviceId) selectedDevice = null;
+  toast('Device unlinked.');
+  await loadFleet();
+}
+
+async function selectDevice(deviceId) {
+  selectedDevice = deviceId;
+  renderFleet();
+
+  var d = devices.filter(function (x) { return x.device_id === deviceId; })[0];
+  nodeCount = (d && d.node_count) ? d.node_count : 2;
+  currentNode = 0;
+
+  var sel = el('nodeSelect');
+  sel.innerHTML = '';
+  for (var i = 0; i < Math.max(nodeCount, 1); i++) {
+    var o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = 'Node ' + (i + 1);
+    sel.appendChild(o);
+  }
+
+  await subscribeRealtime(deviceId);
+  await refreshLive();
+  await loadCommands();
+  await loadCalibration();
+  await loadChart();
+}
+
+function onNodeChange() {
+  currentNode = Number(el('nodeSelect').value) || 0;
+  renderLatest();
+  loadChart();
+}
+
+/* ------------------------- LIVE ------------------------- */
+
+async function subscribeRealtime(deviceId) {
+  if (realtimeChan) { try { await supabaseClient.removeChannel(realtimeChan); } catch (e) {} realtimeChan = null; }
+
+  realtimeChan = supabaseClient
+    .channel('telemetry-' + deviceId)
+    .on('postgres_changes', {
+      event: 'INSERT',
+      schema: 'public',
+      table: 'telemetry_logs',
+      filter: 'device_id=eq.' + deviceId
+    }, function (payload) {
+      var row = payload['new'];
+      if (!row) return;
+      latestByNode[row.node_index] = row;
+      if (row.node_index === currentNode) renderLatest();
+    })
+    .subscribe();
+}
+
+async function refreshLive() {
+  if (!selectedDevice) return;
+
+  var r = await supabaseClient
+    .from('telemetry_logs')
+    .select('*')
+    .eq('device_id', selectedDevice)
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (r.error) { toast('Telemetry read failed: ' + r.error.message); return; }
+
+  latestByNode = {};
+  (r.data || []).forEach(function (row) {
+    if (latestByNode[row.node_index] === undefined) latestByNode[row.node_index] = row;
+  });
+
+  renderLatest();
+  renderRecent(r.data || []);
+}
+
+function fmtOhms(v) {
+  if (v === null || v === undefined) return '—';
+  var n = Number(v);
+  if (!isFinite(n) || n <= 0) return '—';
+  if (n >= 1e6) return (n / 1e6).toFixed(3) + ' MΩ';
+  if (n >= 1e3) return (n / 1e3).toFixed(3) + ' kΩ';
+  return n.toFixed(1) + ' Ω';
+}
+
+function methodChip(m) {
+  if (m === 'anchor') return '<span class="chip chip-anchor">reference lock</span>';
+  if (m === 'interp') return '<span class="chip chip-interp">interpolated</span>';
+  return '<span class="chip chip-reject">refused</span>';
+}
+
+function renderLatest() {
+  var row = latestByNode[currentNode];
+
+  if (!row) {
+    el('mZ').innerHTML = '&mdash;';
+    el('mZSub').innerHTML = '&nbsp;';
+    el('mSoil').innerHTML = '&mdash;';
+    el('mQuality').innerHTML = '&mdash;';
+    el('mContact').innerHTML = '&mdash;';
+    el('provenanceBody').innerHTML = '<tr><td colspan="2" class="empty">No reading yet for this node.</td></tr>';
+    setBanner('open', 'Awaiting telemetry', 'Nothing received for node ' + (currentNode + 1) + ' yet.');
+    return;
+  }
+
+  el('liveStamp').textContent = 'Updated ' + new Date(row.measured_at || row.created_at).toLocaleTimeString();
+
+  /* Impedance + uncertainty. A value without an error bar cannot be acted on. */
+  el('mZ').innerHTML = fmtOhms(row.impedance_z);
+  var sub = [];
+  if (row.impedance_sigma_pct !== null && row.impedance_sigma_pct !== undefined) {
+    sub.push('±' + Number(row.impedance_sigma_pct).toFixed(2) + '% (1σ)');
+  }
+  if (row.snr_db !== null && row.snr_db !== undefined) {
+    sub.push(Number(row.snr_db).toFixed(1) + ' dB SNR');
+  }
+  el('mZSub').textContent = sub.length ? sub.join(' · ') : ' ';
+
+  el('mSoil').innerHTML = (row.soil_moisture !== null && row.soil_moisture !== undefined)
+    ? Number(row.soil_moisture) + '<span class="metric-unit">%</span>' : '—';
+
+  var q = row.measurement_quality_pct;
+  el('mQuality').innerHTML = (q !== null && q !== undefined)
+    ? Number(q).toFixed(0) + '<span class="metric-unit">%</span>' : '—';
+  el('mQualitySub').textContent = row.adc_saturated
+    ? 'ADC SATURATED — front end overdriven'
+    : 'Waveform stability (MAD-derived)';
+
+  var c = row.contact_quality_pct;
+  el('mContact').innerHTML = (c !== null && c !== undefined)
+    ? Number(c).toFixed(0) + '<span class="metric-unit">%</span>' : '—';
+  el('mContactSub').textContent = (row.electrode_drift_pct !== null && row.electrode_drift_pct !== undefined)
+    ? 'Drift ' + Number(row.electrode_drift_pct).toFixed(1) + '% vs. baseline'
+    : 'Electrode drift vs. baseline';
+
+  /* Provenance */
+  var rows = [
+    ['Resolve method',        methodChip(row.resolve_method)],
+    ['Reference anchor',      row.calibration_reference_ohms ? fmtOhms(row.calibration_reference_ohms) : '—'],
+    ['Anchor match error',    row.calibration_match_error_pct !== null && row.calibration_match_error_pct !== undefined ? Number(row.calibration_match_error_pct).toFixed(3) + '%' : '—'],
+    ['Raw Vpp',               row.raw_vpp_mv !== null && row.raw_vpp_mv !== undefined ? Number(row.raw_vpp_mv).toFixed(4) + ' mV' : '—'],
+    ['Noise (MAD)',           row.noise_mv !== null && row.noise_mv !== undefined ? Number(row.noise_mv).toFixed(4) + ' mV' : '—'],
+    ['1σ uncertainty',        row.impedance_sigma_ohm !== null && row.impedance_sigma_ohm !== undefined ? fmtOhms(row.impedance_sigma_ohm) : '—'],
+    ['PGA gain index',        row.precision_gain_index !== null && row.precision_gain_index !== undefined ? String(row.precision_gain_index) : '—'],
+    ['Test frequency',        row.test_frequency_hz ? row.test_frequency_hz + ' Hz' : '—'],
+    ['Temperature',           row.temperature_c !== null && row.temperature_c !== undefined ? Number(row.temperature_c).toFixed(2) + ' °C (' + (row.temperature_source || 'none') + ')' : 'not measured'],
+    ['Z normalised to 25°C',  row.impedance_z_comp25 ? fmtOhms(row.impedance_z_comp25) : '—'],
+    ['Calibration version',   row.precision_calibration_version !== null && row.precision_calibration_version !== undefined ? String(row.precision_calibration_version) : '—']
+  ];
+
+  el('provenanceBody').innerHTML = rows.map(function (r) {
+    return '<tr><th style="width:45%">' + r[0] + '</th><td class="num">' + r[1] + '</td></tr>';
+  }).join('');
+
+  setVerdict(row);
+}
+
+function setBanner(kind, title, body) {
+  var b = el('verdictBanner');
+  b.className = 'banner banner-' + kind;
+  b.innerHTML = '<div class="banner-title">' + title + '</div><div>' + body + '</div>';
+}
+
+/* Diagnosis is deliberately conservative: it reports measurement trust before
+   it reports plant health, because an untrustworthy reading cannot support any
+   agronomic claim at all. */
+function setVerdict(row) {
+  if (row.resolve_method === 'reject' || !row.impedance_z) {
+    setBanner('danger', 'No trusted reading',
+      'The firmware refused to report a resistance. Most often this means the node is uncalibrated, ' +
+      'the reading fell outside the calibrated envelope, or the probes are not making contact.');
+    return;
+  }
+  if (row.adc_saturated) {
+    setBanner('danger', 'Front end saturated',
+      'The ADC is clipping even at minimum gain. A clipped waveform is stable and wrong, so this reading is not usable.');
+    return;
+  }
+
+  var sigma = Number(row.impedance_sigma_pct);
+  if (isFinite(sigma) && sigma > 15) {
+    setBanner('warning', 'Low confidence',
+      'Uncertainty is ±' + sigma.toFixed(1) + '% (1σ). This stretch of the calibration curve is sparse or noisy — ' +
+      'capture more reference points near ' + fmtOhms(row.impedance_z) + ' before trusting trends here.');
+    return;
+  }
+
+  var drift = Number(row.electrode_drift_pct);
+  if (isFinite(drift) && Math.abs(drift) > 25) {
+    setBanner('warning', 'Electrode drift suspected',
+      'Impedance has walked ' + drift.toFixed(1) + '% from its baseline. A one-directional climb with stable soil moisture ' +
+      'usually means a drying or loosening electrode rather than a drying plant. Re-seat the probes before acting on this.');
+    return;
+  }
+
+  var contact = Number(row.contact_quality_pct);
+  if (isFinite(contact) && contact < 60) {
+    setBanner('warning', 'Poor contact integrity',
+      'Contact integrity is ' + contact.toFixed(0) + '%. Readings will be erratic until the probes are re-seated.');
+    return;
+  }
+
+  setBanner('healthy', 'Measurement healthy',
+    'Z = ' + fmtOhms(row.impedance_z) +
+    (isFinite(sigma) ? ' ±' + sigma.toFixed(2) + '% (1σ)' : '') +
+    ', soil ' + (row.soil_moisture !== null ? row.soil_moisture + '%' : 'n/a') +
+    '. Reading resolved by ' + (row.resolve_method === 'anchor' ? 'exact reference lock' : 'interpolation between anchors') + '.');
+}
+
+function renderRecent(rows) {
+  var body = el('recentBody');
+  if (!rows.length) { body.innerHTML = '<tr><td colspan="7" class="empty">No telemetry yet.</td></tr>'; return; }
+
+  body.innerHTML = rows.slice(0, 60).map(function (r) {
+    return '<tr>' +
+      '<td>' + new Date(r.measured_at || r.created_at).toLocaleTimeString() + '</td>' +
+      '<td>' + (r.node_index + 1) + '</td>' +
+      '<td class="num">' + fmtOhms(r.impedance_z) + '</td>' +
+      '<td class="num">' + (r.impedance_sigma_pct !== null && r.impedance_sigma_pct !== undefined ? '±' + Number(r.impedance_sigma_pct).toFixed(2) + '%' : '—') + '</td>' +
+      '<td>' + methodChip(r.resolve_method) + '</td>' +
+      '<td class="num">' + (r.soil_moisture !== null && r.soil_moisture !== undefined ? r.soil_moisture + '%' : '—') + '</td>' +
+      '<td class="num">' + (r.measurement_quality_pct !== null && r.measurement_quality_pct !== undefined ? Number(r.measurement_quality_pct).toFixed(0) + '%' : '—') + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+/* ------------------------- CHART ------------------------- */
+
+async function loadChart() {
+  if (!selectedDevice) return;
+
+  var hours = Number(el('rangeSelect').value) || 24;
+  var from = new Date(Date.now() - hours * 3600 * 1000).toISOString();
+
+  var r = await supabaseClient.rpc('get_device_telemetry_buckets', {
+    p_device_id: selectedDevice,
+    p_node_index: currentNode,
+    p_bucket: el('bucketSelect').value,
+    p_from: from,
+    p_to: new Date().toISOString(),
+    p_limit: 500
+  });
+
+  if (r.error) { el('chartStatus').textContent = 'Chart failed: ' + r.error.message; return; }
+
+  chartRows = (r.data || []).slice().reverse();   // RPC returns newest-first
+  el('chartStatus').textContent = chartRows.length
+    ? chartRows.length + ' candles · ' + el('bucketSelect').value + ' buckets'
+    : 'No data in this range.';
+  drawChart();
+}
+
+function drawChart() {
+  var canvas = el('chartCanvas');
+  var dpr = window.devicePixelRatio || 1;
+  var cssW = canvas.clientWidth || 800;
+  var cssH = 380;
+
+  canvas.width  = Math.floor(cssW * dpr);
+  canvas.height = Math.floor(cssH * dpr);
+  var ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  if (!chartRows.length) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No data in this range.', cssW / 2, cssH / 2);
+    return;
+  }
+
+  var padL = 66, padR = 12, padT = 14, padB = 30;
+  var plotW = cssW - padL - padR;
+  var plotH = cssH - padT - padB;
+
+  var lo = Infinity, hi = -Infinity;
+  chartRows.forEach(function (r) {
+    lo = Math.min(lo, Number(r.z_low));
+    hi = Math.max(hi, Number(r.z_high));
+  });
+  if (!isFinite(lo) || !isFinite(hi) || hi <= lo) { hi = lo + 1; }
+  var pad = (hi - lo) * 0.08;
+  lo -= pad; hi += pad;
+
+  function y(v) { return padT + plotH - ((v - lo) / (hi - lo)) * plotH; }
+
+  // grid + axis
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.fillStyle = '#64748b';
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+  ctx.textAlign = 'right';
+  for (var g = 0; g <= 4; g++) {
+    var val = lo + (hi - lo) * (g / 4);
+    var yy = Math.round(y(val)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + plotW, yy); ctx.stroke();
+    ctx.fillText(fmtOhms(val), padL - 8, yy + 4);
+  }
+
+  // candles
+  var n = chartRows.length;
+  var slot = plotW / n;
+  var bw = Math.max(1, Math.min(14, slot * 0.7));
+
+  chartRows.forEach(function (r, i) {
+    var o = Number(r.z_open), c = Number(r.z_close);
+    var h = Number(r.z_high), l = Number(r.z_low);
+    var cx = padL + slot * (i + 0.5);
+
+    // In this domain a RISING impedance means drying, so up-candles are amber,
+    // not green. Colouring them like a stock chart would read exactly backwards.
+    var up = c >= o;
+    var col = up ? '#d97706' : '#0284c7';
+
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1;
+
+    ctx.beginPath();
+    ctx.moveTo(Math.round(cx) + 0.5, y(h));
+    ctx.lineTo(Math.round(cx) + 0.5, y(l));
+    ctx.stroke();
+
+    var top = y(Math.max(o, c));
+    var bot = y(Math.min(o, c));
+    var bh = Math.max(1, bot - top);
+    ctx.fillRect(cx - bw / 2, top, bw, bh);
+  });
+
+  // time labels
+  ctx.fillStyle = '#64748b';
+  ctx.textAlign = 'center';
+  ctx.font = '10px system-ui, sans-serif';
+  var step = Math.max(1, Math.floor(n / 6));
+  for (var i = 0; i < n; i += step) {
+    var t = new Date(chartRows[i].bucket_start);
+    ctx.fillText(t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                 padL + slot * (i + 0.5), cssH - 10);
+  }
+}
+
+function exportChartPng() {
+  var canvas = el('chartCanvas');
+  // The canvas is transparent; composite onto white so the export is readable.
+  var out = document.createElement('canvas');
+  out.width = canvas.width; out.height = canvas.height;
+  var c = out.getContext('2d');
+  c.fillStyle = '#ffffff';
+  c.fillRect(0, 0, out.width, out.height);
+  c.drawImage(canvas, 0, 0);
+  downloadBlobUrl(out.toDataURL('image/png'), 'plantae-' + selectedDevice + '-node' + (currentNode + 1) + '.png');
+}
+
+window.addEventListener('resize', function () { if (chartRows.length) drawChart(); });
+
+/* ------------------------- COMMANDS ------------------------- */
+
+async function sendCommand(command, payload) {
+  if (!selectedDevice) { toast('Select a device first.'); return; }
+  var r = await supabaseClient.rpc('queue_device_command', {
+    p_device_id: selectedDevice, p_command: command, p_payload: payload || {}
+  });
+  if (r.error) { toast('Command rejected: ' + r.error.message, 5000); return; }
+  toast('Queued "' + command + '". The device will pick it up within 5 seconds.');
+  setTimeout(loadCommands, 1200);
+}
+
+function sendTempCommand() {
+  var payload = { coeff_per_c: Number(el('cmdTempCoeff').value) };
+  var t = el('cmdTempC').value;
+  if (t !== '') payload.temperature_c = Number(t);
+  sendCommand('set_temp_coeff', payload);
+}
+
+function confirmReboot() {
+  if (!confirm('Reboot this device?\n\nMeasurement stops for roughly 10 seconds. The device acknowledges the command before rebooting, so it will not loop.')) return;
+  sendCommand('reboot', {});
+}
+
+async function loadCommands() {
+  if (!selectedDevice) return;
+  var r = await supabaseClient
+    .from('device_commands')
+    .select('*')
+    .eq('device_id', selectedDevice)
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  var body = el('commandBody');
+  if (r.error) { body.innerHTML = '<tr><td colspan="5" class="empty">' + escapeHtml(r.error.message) + '</td></tr>'; return; }
+  if (!r.data || !r.data.length) { body.innerHTML = '<tr><td colspan="5" class="empty">No commands yet.</td></tr>'; return; }
+
+  body.innerHTML = r.data.map(function (c) {
+    var status = c.processed_at ? 'done'
+               : (c.claim_until && new Date(c.claim_until) > new Date()) ? 'leased'
+               : 'pending';
+    return '<tr>' +
+      '<td>' + new Date(c.created_at).toLocaleString() + '</td>' +
+      '<td>' + escapeHtml(c.command) + '</td>' +
+      '<td class="num">' + (c.attempts || 0) + '</td>' +
+      '<td>' + status + '</td>' +
+      '<td>' + escapeHtml(c.result || c.last_error || '—') + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+/* ------------------------- DATA ------------------------- */
+
+async function loadCalibration() {
+  if (!selectedDevice) return;
+  var r = await supabaseClient
+    .from('device_calibration')
+    .select('*')
+    .eq('device_id', selectedDevice)
+    .order('node_index', { ascending: true })
+    .order('point_index', { ascending: true });
+
+  var body = el('calBody');
+  if (r.error || !r.data || !r.data.length) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">No calibration backed up yet. Use “Back up calibration” on the Control tab.</td></tr>';
+    return;
+  }
+
+  body.innerHTML = r.data.map(function (c) {
+    return '<tr>' +
+      '<td>' + (c.node_index + 1) + '</td>' +
+      '<td class="num">' + fmtOhms(c.reference_ohms) + '</td>' +
+      '<td class="num">' + Number(c.vpp_mv).toFixed(4) + '</td>' +
+      '<td class="num">' + (c.quality_pct !== null ? Number(c.quality_pct).toFixed(0) + '%' : '—') + '</td>' +
+      '<td>' + new Date(c.captured_at).toLocaleString() + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+async function exportData(format) {
+  if (!selectedDevice) { toast('Select a device first.'); return; }
+
+  var limit = Number(el('exportRows').value) || 2000;
+  var r = await supabaseClient
+    .from('telemetry_logs')
+    .select('*')
+    .eq('device_id', selectedDevice)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (r.error) { toast('Export failed: ' + r.error.message); return; }
+  var rows = r.data || [];
+  if (!rows.length) { toast('Nothing to export.'); return; }
+
+  var name = 'plantae-' + selectedDevice + '-' + new Date().toISOString().slice(0, 10);
+
+  if (format === 'json') {
+    downloadText(JSON.stringify(rows, null, 2), name + '.json', 'application/json');
+    return;
+  }
+
+  var cols = Object.keys(rows[0]);
+  var csv = [cols.join(',')].concat(rows.map(function (row) {
+    return cols.map(function (c) {
+      var v = row[c];
+      if (v === null || v === undefined) return '';
+      v = String(v);
+      // Quote anything containing a comma, quote or newline; double inner quotes.
+      return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+    }).join(',');
+  })).join('\n');
+
+  downloadText(csv, name + '.csv', 'text/csv');
+}
+
+function downloadText(text, filename, mime) {
+  var blob = new Blob([text], { type: mime + ';charset=utf-8' });
+  downloadBlobUrl(URL.createObjectURL(blob), filename, true);
+}
+
+function downloadBlobUrl(url, filename, revoke) {
+  var a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  if (revoke) setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+}
+
+/* ------------------------- UI ------------------------- */
+
+function showTab(name) {
+  var tabs = document.querySelectorAll('.tab-content');
+  for (var i = 0; i < tabs.length; i++) tabs[i].classList.remove('active');
+  el('tab-' + name).classList.add('active');
+
+  var btns = document.querySelectorAll('.nav-btn[data-tab]');
+  for (var j = 0; j < btns.length; j++) {
+    btns[j].classList.toggle('active', btns[j].getAttribute('data-tab') === name);
+  }
+
+  if (name === 'chart') loadChart();
+  if (name === 'control') loadCommands();
+  if (name === 'data') { loadCalibration(); refreshLive(); }
+}
+
+function escapeHtml(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/* ------------------------- BOOT ------------------------- */
+
+(function init() {
+  if (!looksConfigured()) {
+    el('configWarning').style.display = 'block';
+    el('authSubmit').disabled = true;
+    authMessage('Supabase credentials have not been set in index.html.', 'err');
+    return;
+  }
+
+  if (!window.supabase) {
+    authMessage('Could not load the Supabase client library. Check your network connection.', 'err');
+    return;
+  }
+
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  supabaseClient.auth.onAuthStateChange(function (event) {
+    if (event === 'SIGNED_IN') onSignedIn();
+    if (event === 'SIGNED_OUT') {
+      el('app').style.display = 'none';
+      el('authGate').classList.remove('hidden');
+    }
+  });
+
+  checkSession();
+
+  // Fleet liveness ages out on a 90-second window, so refresh it periodically.
+  setInterval(function () { if (currentUser) loadFleet(); }, 30000);
+})();
+</script>
+</body>
+</html>

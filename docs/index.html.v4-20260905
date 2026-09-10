@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Plantae · Bio-Telemetry Hub</title>
+<meta name="plantae-build" content="CLOUD-V4">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+/* ══════════════════════════════════════════════════════════════════
+   TOKENS
+   One accent, a neutral ramp, three semantic states. Everything else
+   is spacing and type. Themes rewrite only the ramp and the accent.
+   ══════════════════════════════════════════════════════════════════ */
+:root{
+  --accent:#059669; --accent-soft:#10b981; --accent-wash:#ecfdf5;
+  --bg:#fbfcfd; --surface:#ffffff; --sunken:#f6f8fa;
+  --line:#e8ecf0; --line-strong:#d6dde4;
+  --ink:#0d1520; --ink-2:#4a5866; --ink-3:#8b98a5;
+  --ok:#16a34a; --warn:#c2820a; --bad:#dc2626;
+  --radius:14px; --radius-sm:9px;
+  --shadow:0 1px 2px rgba(13,21,32,.04);
+  --shadow-lift:0 8px 30px -12px rgba(13,21,32,.18);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  --scale:1;
+  --pad:22px; --gap:14px;
+}
+[data-theme="slate"]{
+  --accent:#475569; --accent-soft:#64748b; --accent-wash:#f1f5f9;
+  --bg:#fafbfc; --surface:#fff; --sunken:#f5f7f9; --line:#e6eaee;
+}
+[data-theme="obsidian"]{
+  --accent:#34d399; --accent-soft:#6ee7b7; --accent-wash:#0f2a22;
+  --bg:#0a0e13; --surface:#121820; --sunken:#0e141b;
+  --line:#1f2933; --line-strong:#2a3744;
+  --ink:#e8eef4; --ink-2:#9aa8b6; --ink-3:#65727f;
+  --shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow-lift:0 12px 40px -14px rgba(0,0,0,.7);
+}
+[data-theme="cyber"]{
+  --accent:#06b6d4; --accent-soft:#22d3ee; --accent-wash:#062b33;
+  --bg:#070b12; --surface:#0d1420; --sunken:#0a111b;
+  --line:#1a2536; --line-strong:#243349;
+  --ink:#e6f1ff; --ink-2:#8fa3bd; --ink-3:#5b6b83;
+  --shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow-lift:0 12px 40px -14px rgba(0,0,0,.7);
+}
+[data-theme="amber"]{
+  --accent:#b45309; --accent-soft:#d97706; --accent-wash:#fffbeb;
+  --bg:#fdfcfa; --surface:#fff; --sunken:#faf7f2; --line:#eee7dc;
+}
+[data-density="compact"]{ --pad:15px; --gap:10px; --radius:11px; }
+[data-density="relaxed"]{ --pad:30px; --gap:20px; }
+[data-type="mono"]{ --font:var(--mono); }
+[data-type="serif"]{ --font:ui-serif,Georgia,"Times New Roman",serif; }
+
+*{box-sizing:border-box;margin:0;padding:0}
+html{font-size:calc(16px * var(--scale))}
+body{
+  background:var(--bg); color:var(--ink); font-family:var(--font);
+  min-height:100vh; -webkit-font-smoothing:antialiased;
+  font-size:.875rem; line-height:1.55;
+}
+button,input,select{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer;background:none;border:none}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+
+/* ── primitives ─────────────────────────────────────────────── */
+.shell{max-width:1240px;margin:0 auto;padding:0 24px}
+.card{
+  background:var(--surface); border:1px solid var(--line);
+  border-radius:var(--radius); padding:var(--pad); box-shadow:var(--shadow);
+}
+.eyebrow{
+  font-size:.68rem; font-weight:650; letter-spacing:.09em; text-transform:uppercase;
+  color:var(--ink-3);
+}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  padding:10px 18px;border-radius:var(--radius-sm);font-weight:600;font-size:.83rem;
+  border:1px solid var(--line-strong); background:var(--surface); color:var(--ink);
+  transition:border-color .15s, background .15s, transform .06s;
+}
+.btn:hover{border-color:var(--accent-soft)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn-primary:hover{background:var(--accent-soft);border-color:var(--accent-soft)}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed}
+.btn-ghost{border-color:transparent;color:var(--ink-2)}
+.btn-ghost:hover{background:var(--sunken);border-color:transparent}
+.btn-sm{padding:7px 12px;font-size:.78rem}
+.btn-bad{color:var(--bad);border-color:transparent}
+.btn-bad:hover{background:rgba(220,38,38,.08);border-color:transparent}
+
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:.7rem;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+.field input,.field select{
+  padding:10px 12px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);
+  background:var(--surface);width:100%;transition:border-color .15s,box-shadow .15s;
+}
+.field input:focus,.field select:focus{
+  outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-wash);
+}
+.tag{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:100px;
+  font-size:.68rem;font-weight:650;letter-spacing:.03em;
+  background:var(--sunken);color:var(--ink-2);border:1px solid var(--line);
+}
+.tag-ok{background:var(--accent-wash);color:var(--accent);border-color:transparent}
+.tag-warn{background:rgba(194,130,10,.1);color:var(--warn);border-color:transparent}
+.tag-bad{background:rgba(220,38,38,.09);color:var(--bad);border-color:transparent}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+
+/* ── landing ────────────────────────────────────────────────── */
+.gate{position:fixed;inset:0;z-index:900;background:var(--bg);overflow-y:auto}
+.gate.gone{display:none}
+.hero{
+  min-height:100vh;display:flex;flex-direction:column;justify-content:center;
+  padding:72px 0; position:relative;
+}
+.hero::before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(760px 420px at 50% -8%, var(--accent-wash), transparent 68%);
+}
+.hero-inner{position:relative}
+.mark{
+  width:42px;height:42px;border-radius:12px;display:grid;place-items:center;
+  background:var(--accent);color:#fff;font-size:1.15rem;margin-bottom:26px;
+}
+h1.display{
+  font-size:clamp(2.1rem,5.2vw,3.5rem);line-height:1.06;font-weight:680;
+  letter-spacing:-.032em;max-width:17ch;margin-bottom:20px;
+}
+h1.display em{font-style:normal;color:var(--accent)}
+.lede{font-size:1.02rem;color:var(--ink-2);max-width:56ch;line-height:1.62;margin-bottom:34px}
+.hero-cta{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:60px}
+
+.specs{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));
+  gap:1px;background:var(--line);border:1px solid var(--line);
+  border-radius:var(--radius);overflow:hidden;
+}
+.spec{background:var(--surface);padding:19px}
+.spec dt{font-size:.68rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin-bottom:7px}
+.spec dd{font-size:1.32rem;font-weight:640;letter-spacing:-.025em}
+.spec dd small{font-size:.72rem;font-weight:500;color:var(--ink-3);margin-left:3px}
+
+.flora{margin-top:64px}
+.flora-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:var(--gap);margin-top:18px}
+.plant{
+  border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;
+  background:var(--surface);transition:border-color .18s,transform .18s;
+}
+.plant:hover{border-color:var(--accent-soft);transform:translateY(-2px)}
+.plant-art{height:104px;display:grid;place-items:center;border-bottom:1px solid var(--line)}
+.plant-body{padding:15px}
+.plant-body h4{font-size:.9rem;font-weight:640;letter-spacing:-.01em}
+.plant-body p{font-size:.74rem;color:var(--ink-3);font-style:italic;margin-bottom:9px}
+.plant-band{font-size:.72rem;color:var(--ink-2)}
+
+/* ── auth ───────────────────────────────────────────────────── */
+.auth{position:fixed;inset:0;z-index:950;display:grid;grid-template-columns:1fr 1fr;background:var(--bg)}
+.auth.gone{display:none}
+.auth-form{display:flex;align-items:center;justify-content:center;padding:40px 24px;overflow-y:auto}
+.auth-box{width:100%;max-width:376px}
+.auth-box h2{font-size:1.6rem;font-weight:660;letter-spacing:-.028em;margin:16px 0 6px}
+.auth-box .sub{color:var(--ink-2);margin-bottom:26px;font-size:.86rem}
+.seg{display:flex;gap:3px;padding:3px;background:var(--sunken);border-radius:10px;margin-bottom:20px}
+.seg button{flex:1;padding:8px;border-radius:7px;font-size:.8rem;font-weight:600;color:var(--ink-3);transition:.15s}
+.seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
+.divider{display:flex;align-items:center;gap:12px;color:var(--ink-3);font-size:.72rem;margin:18px 0}
+.divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--line)}
+.msg{font-size:.8rem;font-weight:550;min-height:1.2em;margin-top:10px}
+.msg.bad{color:var(--bad)} .msg.ok{color:var(--ok)}
+
+.auth-aside{position:relative;overflow:hidden;background:var(--accent)}
+.slide{position:absolute;inset:0;opacity:0;transition:opacity 1.1s ease}
+.slide.on{opacity:1}
+.aside-copy{
+  position:absolute;inset:auto 0 0 0;padding:44px 40px;color:#fff;z-index:2;
+  background:linear-gradient(transparent,rgba(0,0,0,.42));
+}
+.aside-copy h3{font-size:1.32rem;font-weight:640;letter-spacing:-.022em;line-height:1.3;max-width:22ch}
+.aside-copy p{opacity:.85;margin-top:9px;font-size:.85rem;max-width:38ch}
+.pips{display:flex;gap:6px;margin-top:20px}
+.pip{width:22px;height:3px;border-radius:2px;background:rgba(255,255,255,.35);transition:background .4s}
+.pip.on{background:#fff}
+
+/* ── app ────────────────────────────────────────────────────── */
+#app{display:none}
+.topbar{
+  position:sticky;top:0;z-index:100;background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:saturate(180%) blur(14px);border-bottom:1px solid var(--line);
+}
+.topbar-in{display:flex;align-items:center;gap:18px;height:60px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:660;letter-spacing:-.02em}
+.brand .mark{width:27px;height:27px;border-radius:8px;font-size:.8rem;margin:0}
+.nav{display:flex;gap:1px;margin-left:8px}
+.nav button{
+  padding:7px 13px;border-radius:8px;font-size:.82rem;font-weight:580;color:var(--ink-3);transition:.15s;
+}
+.nav button:hover{color:var(--ink);background:var(--sunken)}
+.nav button.on{color:var(--accent);background:var(--accent-wash)}
+.spacer{flex:1}
+.who{font-size:.78rem;color:var(--ink-3)}
+main{padding:26px 0 72px}
+.view{display:none;flex-direction:column;gap:var(--gap)}
+.view.on{display:flex}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:2px}
+.head h2{font-size:1.16rem;font-weight:650;letter-spacing:-.024em}
+.head p{font-size:.8rem;color:var(--ink-3);margin-top:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.row>.field{flex:1;min-width:132px}
+
+.grid{display:grid;gap:var(--gap)}
+.g-fleet{grid-template-columns:repeat(auto-fill,minmax(258px,1fr))}
+.g-stat{grid-template-columns:repeat(auto-fit,minmax(168px,1fr))}
+.g-live{grid-template-columns:minmax(0,2fr) minmax(258px,1fr)}
+
+.node{border:1px solid var(--line);border-radius:var(--radius);padding:16px;background:var(--surface);cursor:pointer;transition:.16s;box-shadow:var(--shadow)}
+.node:hover{border-color:var(--accent-soft)}
+.node.on{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-wash)}
+.node h4{font-size:.92rem;font-weight:630;display:flex;align-items:center;gap:7px}
+.node .id{font-family:var(--mono);font-size:.7rem;color:var(--ink-3);margin-top:3px;word-break:break-all}
+.node .meta{font-size:.74rem;color:var(--ink-3);margin-top:9px;line-height:1.65}
+
+.stat{border:1px solid var(--line);border-radius:var(--radius);padding:17px;background:var(--surface);box-shadow:var(--shadow)}
+.stat .k{font-size:.68rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.stat .v{font-size:1.74rem;font-weight:640;letter-spacing:-.032em;margin-top:7px;line-height:1.1}
+.stat .v u{text-decoration:none;font-size:.82rem;font-weight:550;color:var(--ink-3);margin-left:3px}
+.stat .s{font-size:.73rem;color:var(--ink-3);margin-top:5px}
+
+.verdict{border-radius:var(--radius);padding:16px 18px;border:1px solid var(--line);background:var(--surface);display:flex;gap:13px;align-items:flex-start}
+.verdict .bar{width:3px;border-radius:2px;align-self:stretch;background:var(--ink-3);flex:none}
+.verdict.ok .bar{background:var(--ok)} .verdict.warn .bar{background:var(--warn)} .verdict.bad .bar{background:var(--bad)}
+.verdict h4{font-size:.86rem;font-weight:650;margin-bottom:3px}
+.verdict.ok h4{color:var(--ok)} .verdict.warn h4{color:var(--warn)} .verdict.bad h4{color:var(--bad)}
+.verdict p{font-size:.82rem;color:var(--ink-2);line-height:1.6}
+
+.gauge{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:100%}
+.gauge svg{transform:rotate(-90deg)}
+.gauge .pct{font-size:1.9rem;font-weight:650;letter-spacing:-.03em}
+.gauge .lbl{font-size:.7rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+
+table{width:100%;border-collapse:collapse;font-size:.8rem}
+th{font-size:.66rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);text-align:left;padding:0 10px 9px;border-bottom:1px solid var(--line)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);color:var(--ink-2)}
+tr:last-child td{border-bottom:none}
+.scroll{overflow-x:auto;margin:0 -4px;padding:0 4px}
+.kv td:first-child{color:var(--ink-3);width:48%}
+.kv td:last-child{color:var(--ink);text-align:right}
+
+canvas{width:100%;display:block}
+.empty{padding:38px 20px;text-align:center;color:var(--ink-3);font-size:.84rem}
+.note{font-size:.79rem;color:var(--ink-3);line-height:1.65}
+.note b{color:var(--ink-2);font-weight:620}
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translate(-50%,10px);z-index:9999;
+  background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:10px;
+  font-size:.82rem;font-weight:550;opacity:0;transition:.25s;pointer-events:none;max-width:90vw;
+  box-shadow:var(--shadow-lift);
+}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.banner{border:1px solid rgba(220,38,38,.3);background:rgba(220,38,38,.05);color:var(--bad);border-radius:var(--radius);padding:15px 17px;font-size:.83rem;line-height:1.6}
+.banner code{font-family:var(--mono);font-size:.9em;background:rgba(0,0,0,.07);padding:1px 5px;border-radius:4px}
+.opts{display:flex;gap:7px;flex-wrap:wrap}
+.opt{padding:8px 14px;border:1px solid var(--line-strong);border-radius:100px;font-size:.79rem;font-weight:580;color:var(--ink-2);transition:.15s}
+.opt:hover{border-color:var(--accent-soft)}
+.opt.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px;vertical-align:-1px;border:1px solid rgba(0,0,0,.12)}
+
+/* ══════════════════════════════════════════════════════════════════
+   RESPONSIVE
+   Desktop is the wide case; below that the layout collapses in three
+   deliberate steps rather than one. Touch targets are floored at 44px
+   on coarse pointers regardless of the density setting.
+   ══════════════════════════════════════════════════════════════════ */
+
+/* very large displays: let the shell breathe rather than stretch */
+@media(min-width:1600px){
+  .shell{max-width:1400px}
+  .g-fleet{grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
+}
+
+/* laptops / small desktops */
+@media(max-width:1100px){
+  .g-live{grid-template-columns:minmax(0,1.6fr) minmax(220px,1fr)}
+}
+
+/* tablets: single-column live desk, auth loses its showcase panel */
+@media(max-width:900px){
+  .g-live{grid-template-columns:1fr}
+  .auth{grid-template-columns:1fr}
+  .auth-aside{display:none}
+  .hero{padding:56px 0}
+  h1.display{max-width:100%}
+}
+
+/* phones */
+@media(max-width:640px){
+  html{font-size:calc(15.5px * var(--scale))}
+  .shell{padding:0 15px}
+
+  /* sticky bar becomes two rows: identity, then a scrollable tab strip */
+  .topbar-in{height:auto;padding:10px 0;flex-wrap:wrap;gap:9px}
+  .brand{order:1}
+  .spacer{display:none}
+  .who{order:2;margin-left:auto;font-size:.72rem;max-width:44vw;
+       overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .topbar-in > .btn{order:3}
+  .nav{order:4;width:100%;margin-left:0;overflow-x:auto;gap:3px;
+       scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .nav::-webkit-scrollbar{display:none}
+  .nav button{flex:0 0 auto;padding:9px 14px}
+
+  .hero{padding:40px 0;min-height:auto}
+  h1.display{font-size:2rem;letter-spacing:-.028em}
+  .lede{font-size:.94rem;margin-bottom:26px}
+  .hero-cta{margin-bottom:40px}
+  .hero-cta .btn{flex:1 1 auto;justify-content:center}
+  .specs{grid-template-columns:repeat(2,1fr)}
+  .flora{margin-top:44px}
+  .flora-grid{grid-template-columns:repeat(2,1fr)}
+  .plant-art{height:76px}
+  .plant-body{padding:12px}
+
+  /* stats read better as a 2-up grid than as squeezed 3-up */
+  .g-stat{grid-template-columns:repeat(2,1fr)}
+  .stat .v{font-size:1.42rem}
+
+  /* controls stack instead of cramming onto one line */
+  .row{gap:9px}
+  .row>.field{flex:1 1 100%;min-width:0}
+  .row>.btn{flex:1 1 auto;justify-content:center}
+  .head{align-items:flex-start}
+  .head .row{width:100%}
+
+  .kv td:first-child{width:52%}
+  td,th{padding-left:8px;padding-right:8px}
+  .verdict{padding:14px}
+  .toast{left:15px;right:15px;transform:translateY(10px);max-width:none}
+  .toast.on{transform:translateY(0)}
+}
+
+/* Only go single-column on genuinely tiny screens. At 375px a 2-up grid is
+   still comfortable and avoids a very tall scroll. */
+@media(max-width:359px){
+  .specs,.flora-grid,.g-stat{grid-template-columns:1fr}
+  h1.display{font-size:1.72rem}
+}
+
+/* coarse pointers: never ship a tap target below 44px, whatever the
+   density setting says */
+@media(pointer:coarse){
+  .btn{min-height:44px}
+  .btn-sm{min-height:40px}
+  .nav button{min-height:40px}
+  .opt{min-height:40px}
+  .field input,.field select{min-height:44px}
+  .node{padding:17px}
+}
+
+@media(prefers-reduced-motion:reduce){
+  *{transition-duration:.01ms !important;animation-duration:.01ms !important}
+}
+</style>
+</head>
+<body>
+
+<!-- ══════════════ LANDING ══════════════ -->
+<div class="gate" id="gate">
+  <div class="shell hero">
+    <div class="hero-inner">
+      <div class="mark">🌿</div>
+      <h1 class="display">Know your crop is thirsty <em>before it wilts.</em></h1>
+      <p class="lede">
+        Plantae reads vascular bio-impedance directly from living stem tissue with a
+        100&nbsp;Hz excitation front end and a 16-bit differential ADC — surfacing hydration
+        stress days before it becomes visible.
+      </p>
+      <div class="hero-cta">
+        <button class="btn btn-primary" onclick="toAuth()">Proceed to hub →</button>
+        <button class="btn" onclick="document.getElementById('flora').scrollIntoView({behavior:'smooth'})">Crop profiles</button>
+      </div>
+
+      <dl class="specs">
+        <div class="spec"><dt>Excitation</dt><dd>100<small>Hz</small></dd></div>
+        <div class="spec"><dt>ADC</dt><dd>16<small>bit · 860 SPS</small></dd></div>
+        <div class="spec"><dt>Range</dt><dd>1Ω–220<small>kΩ</small></dd></div>
+        <div class="spec"><dt>Channels</dt><dd>4<small>nodes</small></dd></div>
+        <div class="spec"><dt>Cadence</dt><dd>2<small>s</small></dd></div>
+      </dl>
+
+      <div class="flora" id="flora">
+        <div class="eyebrow">Calibrated crop profiles</div>
+        <div class="flora-grid" id="floraGrid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════ AUTH ══════════════ -->
+<div class="auth gone" id="auth">
+  <div class="auth-form">
+    <div class="auth-box">
+      <div class="mark" style="width:36px;height:36px;border-radius:10px;font-size:1rem">🌿</div>
+      <h2>Plantae Hub</h2>
+      <p class="sub">Monitor plant health and detect early signs of stress.</p>
+
+      <div id="cfgWarn" style="display:none;margin-bottom:18px">
+        <div class="banner">
+          <b>Not configured.</b> Set <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code>
+          near the top of the script block in <code>index.html</code>.
+        </div>
+      </div>
+
+      <div class="seg">
+        <button id="segIn" class="on" onclick="setMode('signin')">Sign in</button>
+        <button id="segUp" onclick="setMode('signup')">Create account</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:13px">
+        <div class="field"><label for="em">Email</label><input id="em" type="email" autocomplete="email" placeholder="you@farm.example"></div>
+        <div class="field"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" placeholder="At least 6 characters"></div>
+      </div>
+      <div class="msg" id="authMsg"></div>
+      <button class="btn btn-primary" id="authGo" style="width:100%;margin-top:14px" onclick="submitAuth()">Sign in</button>
+
+      <div class="divider">or</div>
+      <button class="btn" style="width:100%" onclick="google()">
+        <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.7 30.2.5 24 .5 14.6.5 6.5 5.9 2.6 13.8l7.8 6.1C12.3 13.9 17.6 9.5 24 9.5z"/>
+          <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-2.8-.4-4.1H24v7.8h12.7c-.3 2.1-1.6 5.2-4.7 7.3l7.6 5.9c4.5-4.2 6.9-10.3 6.9-16.9z"/>
+          <path fill="#FBBC05" d="M10.4 28.4c-.5-1.5-.8-3.1-.8-4.9s.3-3.4.8-4.9l-7.8-6.1C.9 15.7 0 19.7 0 23.5s.9 7.8 2.6 11l7.8-6.1z"/>
+          <path fill="#34A853" d="M24 47.5c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2 1.4-4.8 2.4-8.3 2.4-6.4 0-11.7-4.4-13.6-10.3l-7.8 6.1C6.5 42.1 14.6 47.5 24 47.5z"/>
+        </svg>
+        Continue with Google
+      </button>
+      <button class="btn btn-ghost btn-sm" style="width:100%;margin-top:10px" onclick="toGate()">← Back</button>
+    </div>
+  </div>
+  <div class="auth-aside" id="aside">
+    <div class="aside-copy">
+      <h3 id="asideH">Plantae Hub</h3>
+      <p id="asideP"></p>
+      <div class="pips" id="pips"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════ APP ══════════════ -->
+<div id="app">
+  <header class="topbar"><div class="shell topbar-in">
+    <div class="brand"><span class="mark">🌿</span> Plantae</div>
+    <nav class="nav">
+      <button class="on" data-v="fleet" onclick="go('fleet')">Fleet</button>
+      <button data-v="live" onclick="go('live')">Live</button>
+      <button data-v="chart" onclick="go('chart')">Chart</button>
+      <button data-v="control" onclick="go('control')">Control</button>
+      <button data-v="settings" onclick="go('settings')">Settings</button>
+    </nav>
+    <div class="spacer"></div>
+    <span class="who" id="who"></span>
+    <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign out</button>
+  </div></header>
+
+  <main class="shell">
+
+    <!-- FLEET -->
+    <section class="view on" id="v-fleet">
+      <div class="head"><div><h2>Fleet</h2><p>Hardware claimed by your account</p></div></div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:12px">Pair new hardware</div>
+        <p class="note" style="margin-bottom:14px">
+          Join the <b>Plantae-Hub</b> access point, open <b>http://192.168.4.1</b>, and copy the
+          device UUID and pairing token. The token is only revealed while you're connected to the
+          device's own access point.
+        </p>
+        <div class="row">
+          <div class="field"><label for="cid">Device UUID</label><input id="cid" placeholder="PLT-XXXXXXXXXXXX" spellcheck="false"></div>
+          <div class="field"><label for="ctk">Pairing token</label><input id="ctk" placeholder="SEC-…" spellcheck="false"></div>
+          <div class="field"><label for="cnm">Name</label><input id="cnm" placeholder="Greenhouse A"></div>
+          <button class="btn btn-primary" onclick="claim()">Pair</button>
+        </div>
+      </div>
+      <div class="grid g-fleet" id="fleet"></div>
+    </section>
+
+    <!-- LIVE -->
+    <section class="view" id="v-live">
+      <div class="head">
+        <div><h2>Live desk</h2><p id="liveStamp">—</p></div>
+        <div class="row" style="align-items:center">
+          <div class="field" style="min-width:118px"><label for="nodeSel">Node</label><select id="nodeSel" onchange="pickNode()"></select></div>
+          <button class="btn btn-sm" onclick="refresh()">Refresh</button>
+        </div>
+      </div>
+      <div class="verdict" id="verdict"><div class="bar"></div><div><h4>Awaiting telemetry</h4><p>Select a device on the Fleet tab.</p></div></div>
+      <div class="grid g-live">
+        <div class="grid g-stat" style="align-content:start">
+          <div class="stat"><div class="k">Bio-impedance</div><div class="v" id="sZ">—</div><div class="s" id="sZs">&nbsp;</div></div>
+          <div class="stat"><div class="k">Soil wetness</div><div class="v" id="sSoil">—</div><div class="s">Root matrix</div></div>
+          <div class="stat"><div class="k">Signal quality</div><div class="v" id="sQ">—</div><div class="s" id="sQs">&nbsp;</div></div>
+          <div class="stat"><div class="k">Contact</div><div class="v" id="sC">—</div><div class="s" id="sCs">&nbsp;</div></div>
+        </div>
+        <div class="card"><div class="gauge">
+          <svg width="132" height="132" viewBox="0 0 132 132">
+            <circle cx="66" cy="66" r="56" fill="none" stroke="var(--line)" stroke-width="9"/>
+            <circle id="gArc" cx="66" cy="66" r="56" fill="none" stroke="var(--accent)" stroke-width="9"
+                    stroke-linecap="round" stroke-dasharray="351.9" stroke-dashoffset="351.9"
+                    style="transition:stroke-dashoffset .7s cubic-bezier(.4,0,.2,1)"/>
+          </svg>
+          <div class="pct num" id="gPct" style="margin-top:-84px">—</div>
+          <div class="lbl" style="margin-top:52px">Vitality</div>
+        </div></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:12px">Measurement provenance</div>
+        <div class="scroll"><table class="kv"><tbody id="prov"><tr><td colspan="2" class="empty">No reading yet.</td></tr></tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:10px">Not measured by this hardware</div>
+        <p class="note">
+          <b>Membrane capacitance (Cm)</b> and <b>phase angle (θ)</b> are part of the Plantae design
+          but are <b>not produced by the current firmware</b>. The acquisition path takes a median
+          split of sorted ADC samples, which discards the timing information phase derives from, and
+          the ADS1115 tops out at 860&nbsp;SPS — far below the 5/50&nbsp;kHz dielectric measurements.
+          They are shown nowhere here rather than displayed as a misleading zero. Delivering them
+          needs phase-sensitive detection, most simply an AD5933 on the existing I²C bus.
+        </p>
+      </div>
+    </section>
+
+    <!-- CHART -->
+    <section class="view" id="v-chart">
+      <div class="head">
+        <div><h2>Impedance history</h2><p>OHLC candles aggregated in PostgreSQL</p></div>
+        <div class="row" style="align-items:center">
+          <div class="field" style="min-width:118px"><label for="bkt">Candle</label>
+            <select id="bkt" onchange="chart()">
+              <option value="5 seconds">5 seconds</option><option value="1 minute" selected>1 minute</option>
+              <option value="5 minutes">5 minutes</option><option value="15 minutes">15 minutes</option>
+              <option value="1 hour">1 hour</option><option value="6 hours">6 hours</option><option value="1 day">1 day</option>
+            </select></div>
+          <div class="field" style="min-width:118px"><label for="rng">Range</label>
+            <select id="rng" onchange="chart()">
+              <option value="1">Last hour</option><option value="24" selected>24 hours</option>
+              <option value="168">7 days</option><option value="720">30 days</option>
+            </select></div>
+          <button class="btn btn-sm" onclick="exportPng()">Export PNG</button>
+        </div>
+      </div>
+      <div class="card"><canvas id="cv" height="400"></canvas><p class="note" id="cvNote" style="margin-top:10px"></p></div>
+    </section>
+
+    <!-- CONTROL -->
+    <section class="view" id="v-control">
+      <div class="head"><div><h2>Control</h2><p>Commands are leased atomically by the device every 5&nbsp;s</p></div></div>
+      <div class="card">
+        <div class="row" style="margin-bottom:12px">
+          <div class="field"><label for="cLog">Flash log interval</label>
+            <select id="cLog"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select></div>
+          <button class="btn btn-sm" onclick="cmd('set_log_interval',{seconds:+$('cLog').value})">Apply</button>
+        </div>
+        <div class="row" style="margin-bottom:12px">
+          <div class="field"><label for="cAlpha">EWMA damping α</label><input id="cAlpha" type="number" step="0.01" min="0.01" max="0.99" value="0.15"></div>
+          <button class="btn btn-sm" onclick="cmd('set_alpha',{alpha:+$('cAlpha').value})">Apply</button>
+        </div>
+        <div class="row" style="margin-bottom:12px">
+          <div class="field"><label for="cT">Ambient °C</label><input id="cT" type="number" step="0.1" placeholder="24.5"></div>
+          <div class="field"><label for="cK">Coefficient /°C</label><input id="cK" type="number" step="0.001" value="0.020"></div>
+          <button class="btn btn-sm" onclick="tempCmd()">Apply</button>
+        </div>
+        <p class="note" style="margin-bottom:16px">
+          No temperature sensor is fitted, so impedance is uncompensated by default. Sap conduction
+          moves roughly <b>2 %/°C</b> — the same size as the dehydration signal — so an uncompensated
+          diurnal temperature swing looks exactly like a diurnal water swing.
+        </p>
+        <div class="row">
+          <button class="btn btn-sm" onclick="cmd('set_cloud_sync',{enabled:true})">Enable sync</button>
+          <button class="btn btn-sm" onclick="cmd('set_cloud_sync',{enabled:false})">Disable sync</button>
+          <button class="btn btn-sm" onclick="cmd('request_calibration_upload',{})">Back up calibration</button>
+          <button class="btn btn-sm btn-bad" onclick="reboot()">Reboot device</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:12px">Command history</div>
+        <div class="scroll"><table>
+          <thead><tr><th>Queued</th><th>Command</th><th>Tries</th><th>Status</th><th>Result</th></tr></thead>
+          <tbody id="cmds"><tr><td colspan="5" class="empty">No commands yet.</td></tr></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="v-settings">
+      <div class="head"><div><h2>Settings</h2><p>Stored in this browser</p></div></div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Theme</div>
+        <div class="opts" id="themes"></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Typeface</div>
+        <div class="opts" id="types"></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Text size</div>
+        <div class="opts" id="scales"></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Density</div>
+        <div class="opts" id="dens"></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Export</div>
+        <div class="row">
+          <div class="field" style="max-width:150px"><label for="xRows">Rows</label>
+            <select id="xRows"><option>500</option><option selected>2000</option><option>10000</option></select></div>
+          <button class="btn btn-sm" onclick="exportData('csv')">CSV</button>
+          <button class="btn btn-sm" onclick="exportData('json')">JSON</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:11px">Stored calibration</div>
+        <div class="scroll"><table>
+          <thead><tr><th>Node</th><th>Reference</th><th>Vpp</th><th>Quality</th><th>Captured</th></tr></thead>
+          <tbody id="cal"><tr><td colspan="5" class="empty">Nothing backed up yet.</td></tr></tbody>
+        </table></div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   CONFIG — Supabase → Project Settings → API
+   The anon/publishable key is safe in client code: every table is
+   protected by row-level security and all writes go through
+   security-definer RPCs.
+   ══════════════════════════════════════════════════════════════ */
+var SUPABASE_URL      = "https://mcwajvtxxkhksbdxnplk.supabase.co";
+var SUPABASE_ANON_KEY = "sb_publishable_l54wcylv2cIkrZHO1fjPmQ_Y069DSyz";
+
+var sb=null,user=null,devices=[],dev=null,nodes=2,node=0,latest={},chan=null,rows=[];
+function $(id){return document.getElementById(id)}
+function toast(m,ms){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('on')},ms||3000)}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function ok(){return SUPABASE_ANON_KEY&&SUPABASE_ANON_KEY.indexOf('PASTE')!==0&&SUPABASE_ANON_KEY.length>20&&SUPABASE_URL.indexOf('http')===0}
+
+/* ── preferences ─────────────────────────────────────────── */
+var THEMES=[['emerald','Emerald','#059669'],['slate','Slate','#475569'],['obsidian','Obsidian','#34d399'],['cyber','Cyber','#06b6d4'],['amber','Amber','#b45309']];
+var TYPES=[['sans','Sans'],['mono','Mono'],['serif','Serif']];
+var SCALES=[['0.88','Small'],['1','Default'],['1.12','Large']];
+var DENS=[['compact','Compact'],['normal','Normal'],['relaxed','Relaxed']];
+
+/* In-memory is the source of truth; localStorage is persistence only.
+   It throws SecurityError in private windows, with site data blocked, and in
+   sandboxed contexts — reading back through it meant a chosen theme silently
+   reverted because setPref failed and pref() returned the stale value. */
+var MEM={};
+function pref(k,d){
+  if(k in MEM) return MEM[k];
+  try{var v=localStorage.getItem('plantae.'+k); if(v!==null){MEM[k]=v;return v}}catch(e){}
+  return d;
+}
+function setPref(k,v){
+  MEM[k]=v;                                     // always wins
+  try{localStorage.setItem('plantae.'+k,v)}catch(e){}   // best effort
+}
+
+function applyPrefs(){
+  var r=document.documentElement;
+  var th=pref('theme','emerald'), ty=pref('type','sans'), sc=pref('scale','1'), dn=pref('density','normal');
+  if(th==='emerald') r.removeAttribute('data-theme'); else r.setAttribute('data-theme',th);
+  if(ty==='sans') r.removeAttribute('data-type'); else r.setAttribute('data-type',ty);
+  if(dn==='normal') r.removeAttribute('data-density'); else r.setAttribute('data-density',dn);
+  r.style.setProperty('--scale',sc);
+  paintOpts();
+  if(rows.length) draw();
+}
+function paintOpts(){
+  function fill(el,list,key,cur,swatch){
+    if(!el)return;
+    el.innerHTML=list.map(function(o){
+      var on=String(cur)===String(o[0])?' on':'';
+      var sw=swatch?'<span class="sw" style="background:'+o[2]+'"></span>':'';
+      return '<button class="opt'+on+'" onclick="choose(\''+key+'\',\''+o[0]+'\')">'+sw+o[1]+'</button>';
+    }).join('');
+  }
+  fill($('themes'),THEMES,'theme',pref('theme','emerald'),true);
+  fill($('types'),TYPES,'type',pref('type','sans'),false);
+  fill($('scales'),SCALES,'scale',pref('scale','1'),false);
+  fill($('dens'),DENS,'density',pref('density','normal'),false);
+}
+function choose(k,v){setPref(k,v);applyPrefs()}
+
+/* ── landing ─────────────────────────────────────────────── */
+var FLORA=[
+  ['Roma Tomato','Solanum lycopersicum','0.8–18 kΩ','#ef4444'],
+  ['Snake Plant','Sansevieria trifasciata','70–130 kΩ','#059669'],
+  ['Arabica Coffee','Coffea arabica','4–48 kΩ','#92400e'],
+  ['Sweet Basil','Ocimum basilicum','1.2–22 kΩ','#16a34a']
+];
+function leaf(c){
+  return '<svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="'+c+'" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity=".9">'+
+    '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>';
+}
+function renderFlora(){
+  $('floraGrid').innerHTML=FLORA.map(function(f){
+    return '<div class="plant"><div class="plant-art" style="background:linear-gradient(160deg,'+f[3]+'12,transparent)">'+leaf(f[3])+'</div>'+
+      '<div class="plant-body"><h4>'+f[0]+'</h4><p>'+f[1]+'</p><div class="plant-band">Healthy band <b class="num">'+f[2]+'</b></div></div></div>';
+  }).join('');
+}
+
+/* rotating aside — CSS gradients, no external images */
+var SLIDES=[
+  ['Detect stress days early','Impedance shifts long before a leaf curls.','linear-gradient(150deg,#065f46,#10b981 60%,#6ee7b7)'],
+  ['Every node, one desk','Four channels per hub, unlimited hubs per account.','linear-gradient(150deg,#0f3d2e,#059669 55%,#34d399)'],
+  ['Measured, not guessed','Readings outside the calibrated envelope are refused, never invented.','linear-gradient(150deg,#134e4a,#0d9488 55%,#5eead4)']
+];
+var slideI=0;
+function buildAside(){
+  var a=$('aside');
+  SLIDES.forEach(function(s,i){
+    var d=document.createElement('div');
+    d.className='slide'+(i===0?' on':'');
+    d.style.background=s[2];
+    a.insertBefore(d,a.firstChild);
+  });
+  $('pips').innerHTML=SLIDES.map(function(_,i){return '<div class="pip'+(i===0?' on':'')+'"></div>'}).join('');
+  showSlide(0);
+  setInterval(function(){showSlide((slideI+1)%SLIDES.length)},4200);
+}
+function showSlide(i){
+  slideI=i;
+  var els=document.querySelectorAll('#aside .slide');
+  for(var k=0;k<els.length;k++) els[k].classList.toggle('on',k===i);
+  var ps=document.querySelectorAll('#pips .pip');
+  for(var k=0;k<ps.length;k++) ps[k].classList.toggle('on',k===i);
+  $('asideH').textContent=SLIDES[i][0];
+  $('asideP').textContent=SLIDES[i][1];
+}
+
+function toAuth(){$('gate').classList.add('gone');$('auth').classList.remove('gone')}
+function toGate(){$('auth').classList.add('gone');$('gate').classList.remove('gone')}
+
+/* ── auth ────────────────────────────────────────────────── */
+var mode='signin';
+function setMode(m){
+  mode=m;
+  $('segIn').classList.toggle('on',m==='signin');
+  $('segUp').classList.toggle('on',m==='signup');
+  $('authGo').textContent=m==='signin'?'Sign in':'Create account';
+  $('pw').setAttribute('autocomplete',m==='signin'?'current-password':'new-password');
+  say('');
+}
+function say(t,k){var m=$('authMsg');m.textContent=t||'';m.className='msg'+(k?' '+k:'')}
+
+async function submitAuth(){
+  if(!sb){say('Supabase is not configured.','bad');return}
+  var e=$('em').value.trim(),p=$('pw').value;
+  if(!e||!p){say('Email and password are required.','bad');return}
+  if(p.length<6){say('Password must be at least 6 characters.','bad');return}
+  $('authGo').disabled=true;say('Working…');
+  try{
+    var r=mode==='signin'
+      ? await sb.auth.signInWithPassword({email:e,password:p})
+      : await sb.auth.signUp({email:e,password:p});
+    if(r.error) say(r.error.message,'bad');
+    else if(mode==='signup'&&r.data&&r.data.user&&!r.data.session){say('Account created. Confirm via email, then sign in.','ok');setMode('signin')}
+    else await entered();
+  }catch(ex){say(String(ex&&ex.message||ex),'bad')}
+  finally{$('authGo').disabled=false}
+}
+async function google(){
+  if(!sb){say('Supabase is not configured.','bad');return}
+  var r=await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname}});
+  if(r.error) say(r.error.message,'bad');
+}
+async function signOut(){
+  if(chan){try{await sb.removeChannel(chan)}catch(e){} chan=null}
+  if(sb) await sb.auth.signOut();
+  user=null;dev=null;$('app').style.display='none';$('auth').classList.remove('gone');
+}
+async function entered(){
+  var r=await sb.auth.getUser();user=r.data?r.data.user:null;
+  if(!user)return;
+  $('who').textContent=user.email||user.id;
+  $('gate').classList.add('gone');$('auth').classList.add('gone');$('app').style.display='block';
+  await loadFleet();
+}
+
+/* ── fleet ───────────────────────────────────────────────── */
+async function loadFleet(){
+  var r=await sb.rpc('list_my_plantae_devices');
+  if(r.error){toast('Devices: '+r.error.message);return}
+  devices=r.data||[];
+  $('fleet').innerHTML=devices.length?devices.map(function(d){
+    return '<div class="node'+(dev===d.device_id?' on':'')+'" onclick="pick(\''+d.device_id+'\')">'+
+      '<h4><span class="dot" style="color:'+(d.is_online?'var(--ok)':'var(--ink-3)')+'"></span>'+esc(d.device_name)+'</h4>'+
+      '<div class="id">'+esc(d.device_id)+'</div>'+
+      '<div class="meta">'+(d.is_online?'Online':'Offline')+' · <span class="num">'+Number(d.telemetry_count||0).toLocaleString()+'</span> readings<br>'+
+      'Last: '+(d.last_telemetry_at?new Date(d.last_telemetry_at).toLocaleString():'never')+
+      (d.firmware_version?'<br>Firmware '+esc(d.firmware_version):'')+'</div>'+
+      '<div style="display:flex;gap:6px;margin-top:12px">'+
+      '<button class="btn btn-sm" onclick="event.stopPropagation();rename(\''+d.device_id+'\')">Rename</button>'+
+      '<button class="btn btn-sm btn-bad" onclick="event.stopPropagation();unlink(\''+d.device_id+'\')">Unlink</button></div></div>';
+  }).join('') : '<div class="card empty">No devices paired yet.</div>';
+  if(!dev&&devices.length) await pick(devices[0].device_id);
+}
+async function claim(){
+  var id=$('cid').value.trim().toUpperCase(),tk=$('ctk').value.trim().toUpperCase(),nm=$('cnm').value.trim()||'Plantae Device';
+  if(!/^PLT-[0-9A-F]{12}$/.test(id)){toast('UUID must look like PLT-XXXXXXXXXXXX');return}
+  if(!/^SEC-[0-9A-F]{32}$/.test(tk)){toast('Token must be SEC- plus 32 hex characters. Connect to the Plantae-Hub AP to reveal it.',5000);return}
+  var r=await sb.rpc('claim_plantae_device',{p_device_id:id,p_device_name:nm,p_device_token:tk});
+  if(r.error){toast('Pairing failed: '+r.error.message,5000);return}
+  $('cid').value='';$('ctk').value='';$('cnm').value='';toast('Device paired.');await loadFleet();
+}
+async function rename(id){
+  var n=prompt('New name:');if(!n)return;
+  var r=await sb.rpc('rename_my_plantae_device',{p_device_id:id,p_new_name:n});
+  if(r.error){toast(r.error.message);return} toast('Renamed.');loadFleet();
+}
+async function unlink(id){
+  if(!confirm('Unlink '+id+'?\n\nRecorded telemetry is kept. Queued commands are discarded.'))return;
+  var r=await sb.rpc('delete_my_plantae_device',{p_device_id:id});
+  if(r.error){toast(r.error.message);return}
+  if(dev===id)dev=null; toast('Unlinked.');loadFleet();
+}
+async function pick(id){
+  dev=id;node=0;
+  var d=devices.filter(function(x){return x.device_id===id})[0];
+  nodes=(d&&d.node_count)?d.node_count:2;
+  var s=$('nodeSel');s.innerHTML='';
+  for(var i=0;i<Math.max(nodes,1);i++){var o=document.createElement('option');o.value=i;o.textContent='Node '+(i+1);s.appendChild(o)}
+  loadFleet();subscribe(id);await refresh();loadCmds();loadCal();chart();
+}
+function pickNode(){node=+$('nodeSel').value||0;paint();chart()}
+
+/* ── live ────────────────────────────────────────────────── */
+async function subscribe(id){
+  if(chan){try{await sb.removeChannel(chan)}catch(e){} chan=null}
+  chan=sb.channel('t-'+id).on('postgres_changes',
+    {event:'INSERT',schema:'public',table:'telemetry_logs',filter:'device_id=eq.'+id},
+    function(p){var r=p['new'];if(!r)return;latest[r.node_index]=r;if(r.node_index===node)paint()}
+  ).subscribe();
+}
+async function refresh(){
+  if(!dev)return;
+  var r=await sb.from('telemetry_logs').select('*').eq('device_id',dev).order('created_at',{ascending:false}).limit(200);
+  if(r.error){toast('Telemetry: '+r.error.message);return}
+  latest={};(r.data||[]).forEach(function(x){if(latest[x.node_index]===undefined)latest[x.node_index]=x});
+  paint();
+}
+function ohm(v){
+  if(v==null)return '—';var n=+v;if(!isFinite(n)||n<=0)return '—';
+  if(n>=1e6)return (n/1e6).toFixed(3)+' MΩ';
+  if(n>=1e3)return (n/1e3).toFixed(3)+' kΩ';
+  return n.toFixed(1)+' Ω';
+}
+function methodTag(m){
+  if(m==='anchor')return '<span class="tag tag-ok">reference lock</span>';
+  if(m==='model') return '<span class="tag tag-ok">fitted model</span>';
+  if(m==='interp')return '<span class="tag">interpolated</span>';
+  return '<span class="tag tag-bad">refused</span>';
+}
+function gauge(p){
+  var C=351.9,v=Math.max(0,Math.min(100,p||0));
+  $('gArc').style.strokeDashoffset=C-(C*v/100);
+  $('gPct').textContent=isFinite(p)?Math.round(v):'—';
+}
+function verdict(k,h,b){
+  var e=$('verdict');e.className='verdict '+k;
+  e.innerHTML='<div class="bar"></div><div><h4>'+h+'</h4><p>'+b+'</p></div>';
+}
+function paint(){
+  var r=latest[node];
+  if(!r){
+    ['sZ','sSoil','sQ','sC'].forEach(function(i){$(i).textContent='—'});
+    $('prov').innerHTML='<tr><td colspan="2" class="empty">No reading for this node yet.</td></tr>';
+    verdict('','Awaiting telemetry','Nothing received for node '+(node+1)+' yet.');gauge(NaN);return;
+  }
+  $('liveStamp').textContent='Updated '+new Date(r.measured_at||r.created_at).toLocaleTimeString();
+  $('sZ').innerHTML=ohm(r.impedance_z);
+  var bits=[];
+  if(r.impedance_sigma_pct!=null)bits.push('±'+(+r.impedance_sigma_pct).toFixed(2)+'% (1σ)');
+  if(r.snr_db!=null)bits.push((+r.snr_db).toFixed(1)+' dB SNR');
+  $('sZs').textContent=bits.join(' · ')||' ';
+  $('sSoil').innerHTML=r.soil_moisture!=null?r.soil_moisture+'<u>%</u>':'—';
+  $('sQ').innerHTML=r.measurement_quality_pct!=null?(+r.measurement_quality_pct).toFixed(0)+'<u>%</u>':'—';
+  $('sQs').textContent=r.adc_saturated?'ADC SATURATED':'Waveform stability (MAD)';
+  $('sC').innerHTML=r.contact_quality_pct!=null?(+r.contact_quality_pct).toFixed(0)+'<u>%</u>':'—';
+  $('sCs').textContent=r.electrode_drift_pct!=null?'Drift '+(+r.electrode_drift_pct).toFixed(1)+'% vs baseline':'Electrode drift';
+
+  var vit=r.contact_quality_pct!=null?+r.contact_quality_pct:(r.measurement_quality_pct!=null?+r.measurement_quality_pct:NaN);
+  gauge(vit);
+
+  var ex=r.extra||{};
+  var kv=[
+    ['Resolve method',methodTag(r.resolve_method)],
+    ['Calibration model',ex.cal_model?esc(ex.cal_model)+(ex.cal_rms_pct!=null?' · ±'+(+ex.cal_rms_pct).toFixed(2)+'%':''):'—'],
+    ['Calibration points',ex.cal_points!=null?ex.cal_points:'—'],
+    ['Reference anchor',r.calibration_reference_ohms?ohm(r.calibration_reference_ohms):'—'],
+    ['Anchor match error',r.calibration_match_error_pct!=null?(+r.calibration_match_error_pct).toFixed(3)+'%':'—'],
+    ['Raw Vpp',r.raw_vpp_mv!=null?(+r.raw_vpp_mv).toFixed(4)+' mV':'—'],
+    ['Noise (MAD)',r.noise_mv!=null?(+r.noise_mv).toFixed(4)+' mV':'—'],
+    ['1σ uncertainty',r.impedance_sigma_ohm!=null?ohm(r.impedance_sigma_ohm):'—'],
+    ['PGA gain index',r.precision_gain_index!=null?r.precision_gain_index:'—'],
+    ['Excitation',r.test_frequency_hz?r.test_frequency_hz+' Hz':'—'],
+    ['Temperature',r.temperature_c!=null?(+r.temperature_c).toFixed(2)+' °C ('+esc(r.temperature_source||'none')+')':'not measured'],
+    ['Z at 25 °C',r.impedance_z_comp25?ohm(r.impedance_z_comp25):'—']
+  ];
+  $('prov').innerHTML=kv.map(function(x){return '<tr><td>'+x[0]+'</td><td class="num">'+x[1]+'</td></tr>'}).join('');
+
+  if(r.resolve_method==='reject'||!r.impedance_z){
+    verdict('bad','No trusted reading','The firmware refused to report a resistance — the node is uncalibrated, the reading fell outside the calibrated envelope, or the probes are not making contact.');
+  }else if(r.adc_saturated){
+    verdict('bad','Front end saturated','The ADC is clipping at minimum gain. A clipped wave is stable and wrong, so this reading is unusable.');
+  }else if(+r.impedance_sigma_pct>15){
+    verdict('warn','Low confidence','Uncertainty is ±'+(+r.impedance_sigma_pct).toFixed(1)+'% (1σ). Capture more reference points near '+ohm(r.impedance_z)+' before trusting trends here.');
+  }else if(Math.abs(+r.electrode_drift_pct)>25){
+    verdict('warn','Electrode drift suspected','Impedance has walked '+(+r.electrode_drift_pct).toFixed(1)+'% from baseline. With stable soil moisture that usually means a drying electrode, not a drying plant.');
+  }else if(+r.contact_quality_pct<60){
+    verdict('warn','Poor contact','Contact integrity is '+(+r.contact_quality_pct).toFixed(0)+'%. Re-seat the probes.');
+  }else{
+    verdict('ok','Measurement healthy','Z = '+ohm(r.impedance_z)+(r.impedance_sigma_pct!=null?' ±'+(+r.impedance_sigma_pct).toFixed(2)+'%':'')+
+      ', soil '+(r.soil_moisture!=null?r.soil_moisture+'%':'n/a')+'.');
+  }
+}
+
+/* ── chart ───────────────────────────────────────────────── */
+async function chart(){
+  if(!dev)return;
+  var h=+$('rng').value||24;
+  var r=await sb.rpc('get_device_telemetry_buckets',{
+    p_device_id:dev,p_node_index:node,p_bucket:$('bkt').value,
+    p_from:new Date(Date.now()-h*3600e3).toISOString(),p_to:new Date().toISOString(),p_limit:500});
+  if(r.error){$('cvNote').textContent='Chart failed: '+r.error.message;return}
+  rows=(r.data||[]).slice().reverse();
+  $('cvNote').textContent=rows.length?rows.length+' candles · '+$('bkt').value+' buckets · rising impedance (amber) means drying':'No data in this range.';
+  draw();
+}
+function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v).trim()}
+function draw(){
+  var c=$('cv'),dpr=window.devicePixelRatio||1,W=c.clientWidth||800;
+  /* Height and gutters track width so the chart stays readable on a phone
+     instead of becoming a letterbox with axis labels eating half the frame. */
+  var narrow=W<560;
+  var H=Math.round(Math.max(220,Math.min(400,W*(narrow?0.62:0.42))));
+  c.style.height=H+'px';
+  c.width=W*dpr;c.height=H*dpr;var x=c.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,H);
+  var ink3=css('--ink-3'),line=css('--line');
+  if(!rows.length){x.fillStyle=ink3;x.font='13px system-ui';x.textAlign='center';x.fillText('No data in this range.',W/2,H/2);return}
+  var L=narrow?54:72,R=narrow?8:14,T=14,B=30,pw=W-L-R,ph=H-T-B;
+  var lo=Infinity,hi=-Infinity;
+  rows.forEach(function(r){lo=Math.min(lo,+r.z_low);hi=Math.max(hi,+r.z_high)});
+  if(!isFinite(lo)||!isFinite(hi)||hi<=lo)hi=lo+1;
+  var pad=(hi-lo)*.09;lo-=pad;hi+=pad;
+  function Y(v){return T+ph-((v-lo)/(hi-lo))*ph}
+  x.strokeStyle=line;x.fillStyle=ink3;x.font=(narrow?'9.5px':'11px')+' ui-monospace,monospace';x.lineWidth=1;x.textAlign='right';
+  var gridN=narrow?3:4;
+  for(var g=0;g<=gridN;g++){
+    var val=lo+(hi-lo)*(g/gridN),yy=Math.round(Y(val))+.5;
+    x.beginPath();x.moveTo(L,yy);x.lineTo(L+pw,yy);x.stroke();
+    x.fillText(ohm(val),L-7,yy+4);
+  }
+  var n=rows.length,slot=pw/n,bw=Math.max(1,Math.min(narrow?9:15,slot*.68));
+  rows.forEach(function(r,i){
+    var o=+r.z_open,cl=+r.z_close,hh=+r.z_high,ll=+r.z_low,cx=L+slot*(i+.5);
+    /* Rising impedance = drying, so up-candles are amber, not green.
+       Colouring them like a stock chart would read exactly backwards. */
+    var col=cl>=o?css('--warn'):css('--accent');
+    x.strokeStyle=col;x.fillStyle=col;
+    x.beginPath();x.moveTo(Math.round(cx)+.5,Y(hh));x.lineTo(Math.round(cx)+.5,Y(ll));x.stroke();
+    var t=Y(Math.max(o,cl)),b=Y(Math.min(o,cl));
+    x.fillRect(cx-bw/2,t,bw,Math.max(1,b-t));
+  });
+  x.fillStyle=ink3;x.textAlign='center';x.font=(narrow?'9px':'10px')+' system-ui';
+  var step=Math.max(1,Math.floor(n/(narrow?4:7)));
+  for(var i=0;i<n;i+=step){
+    var d=new Date(rows[i].bucket_start);
+    x.fillText(d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),L+slot*(i+.5),H-11);
+  }
+}
+function exportPng(){
+  var c=$('cv'),o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+  var g=o.getContext('2d');g.fillStyle=css('--surface')||'#fff';g.fillRect(0,0,o.width,o.height);g.drawImage(c,0,0);
+  dl(o.toDataURL('image/png'),'plantae-'+dev+'-node'+(node+1)+'.png');
+}
+window.addEventListener('resize',function(){if(rows.length)draw()});
+
+/* ── control ─────────────────────────────────────────────── */
+async function cmd(c,p){
+  if(!dev){toast('Select a device first.');return}
+  var r=await sb.rpc('queue_device_command',{p_device_id:dev,p_command:c,p_payload:p||{}});
+  if(r.error){toast('Rejected: '+r.error.message,5000);return}
+  toast('Queued "'+c+'".');setTimeout(loadCmds,1200);
+}
+function tempCmd(){var p={coeff_per_c:+$('cK').value};if($('cT').value!=='')p.temperature_c=+$('cT').value;cmd('set_temp_coeff',p)}
+function reboot(){if(confirm('Reboot this device?\n\nMeasurement stops ~10 s. It acknowledges before rebooting, so it will not loop.'))cmd('reboot',{})}
+async function loadCmds(){
+  if(!dev)return;
+  var r=await sb.from('device_commands').select('*').eq('device_id',dev).order('created_at',{ascending:false}).limit(25);
+  var b=$('cmds');
+  if(r.error||!r.data||!r.data.length){b.innerHTML='<tr><td colspan="5" class="empty">No commands yet.</td></tr>';return}
+  b.innerHTML=r.data.map(function(c){
+    var st=c.processed_at?'done':(c.claim_until&&new Date(c.claim_until)>new Date()?'leased':'pending');
+    return '<tr><td>'+new Date(c.created_at).toLocaleString()+'</td><td>'+esc(c.command)+
+      '</td><td class="num">'+(c.attempts||0)+'</td><td>'+st+'</td><td>'+esc(c.result||c.last_error||'—')+'</td></tr>';
+  }).join('');
+}
+
+/* ── data ────────────────────────────────────────────────── */
+async function loadCal(){
+  if(!dev)return;
+  var r=await sb.from('device_calibration').select('*').eq('device_id',dev)
+        .order('node_index',{ascending:true}).order('point_index',{ascending:true});
+  var b=$('cal');
+  if(r.error||!r.data||!r.data.length){b.innerHTML='<tr><td colspan="5" class="empty">Nothing backed up yet. Use “Back up calibration”.</td></tr>';return}
+  b.innerHTML=r.data.map(function(c){
+    return '<tr><td>'+(c.node_index+1)+'</td><td class="num">'+ohm(c.reference_ohms)+
+      '</td><td class="num">'+(+c.vpp_mv).toFixed(4)+'</td><td class="num">'+(c.quality_pct!=null?(+c.quality_pct).toFixed(0)+'%':'—')+
+      '</td><td>'+new Date(c.captured_at).toLocaleString()+'</td></tr>';
+  }).join('');
+}
+async function exportData(fmt){
+  if(!dev){toast('Select a device first.');return}
+  var r=await sb.from('telemetry_logs').select('*').eq('device_id',dev)
+        .order('created_at',{ascending:false}).limit(+$('xRows').value||2000);
+  if(r.error){toast('Export failed: '+r.error.message);return}
+  var d=r.data||[];if(!d.length){toast('Nothing to export.');return}
+  var name='plantae-'+dev+'-'+new Date().toISOString().slice(0,10);
+  if(fmt==='json'){blob(JSON.stringify(d,null,2),name+'.json','application/json');return}
+  var cols=Object.keys(d[0]);
+  var csv=[cols.join(',')].concat(d.map(function(row){
+    return cols.map(function(k){
+      var v=row[k];if(v==null)return '';
+      if(typeof v==='object')v=JSON.stringify(v);
+      v=String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+    }).join(',');
+  })).join('\n');
+  blob(csv,name+'.csv','text/csv');
+}
+function blob(t,n,m){var b=new Blob([t],{type:m+';charset=utf-8'});dl(URL.createObjectURL(b),n,true)}
+function dl(u,n,rev){var a=document.createElement('a');a.href=u;a.download=n;document.body.appendChild(a);a.click();document.body.removeChild(a);if(rev)setTimeout(function(){URL.revokeObjectURL(u)},1000)}
+
+/* ── nav ─────────────────────────────────────────────────── */
+function go(v){
+  var vs=document.querySelectorAll('.view');for(var i=0;i<vs.length;i++)vs[i].classList.remove('on');
+  $('v-'+v).classList.add('on');
+  var bs=document.querySelectorAll('.nav button');for(var j=0;j<bs.length;j++)bs[j].classList.toggle('on',bs[j].dataset.v===v);
+  if(v==='chart')chart();
+  if(v==='control')loadCmds();
+  if(v==='settings'){loadCal();paintOpts()}
+}
+
+/* ── boot ────────────────────────────────────────────────── */
+(function(){
+  applyPrefs();renderFlora();buildAside();
+  if(!ok()){$('cfgWarn').style.display='block';$('authGo').disabled=true;say('Supabase credentials are not set in index.html.','bad');return}
+  if(!window.supabase){say('Could not load the Supabase client library.','bad');return}
+  sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+  sb.auth.onAuthStateChange(function(e){
+    if(e==='SIGNED_IN')entered();
+    if(e==='SIGNED_OUT'){$('app').style.display='none';$('auth').classList.remove('gone')}
+  });
+  sb.auth.getSession().then(function(r){if(r.data&&r.data.session)entered()});
+  setInterval(function(){if(user)loadFleet()},30000);
+})();
+</script>
+</body>
+</html>
