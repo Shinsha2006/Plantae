@@ -57,8 +57,18 @@ Run this against Supabase, save as CSV, point the script at it:
         from public.telemetry_settled          -- warm-up rows already excluded
        where measured_at >= now() - interval '14 days'
          and impedance_z is not null
+         and resolve_method = 'interp'         -- see below
        order by device_id, node_index, measured_at
     ) to stdout with csv header;
+
+resolve_method = 'interp' matters. About 16 % of logged readings resolve by
+'anchor' instead: the value snaps to the nearest stored calibration point and
+is reported as that point's exact nominal. Measured on 100,872 real rows,
+7,513 of them reported an exact round number while the raw millivolts varied
+by up to 15.7 mV either side. Those readings are quantised, not precise, and
+including them biases every variance estimate downward -- which is the one
+direction that matters here, because these numbers decide how many plants the
+trial needs.
 
 USAGE
     python phase0_analysis.py readings.csv
