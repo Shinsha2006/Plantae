@@ -36,7 +36,7 @@ So, plainly:
 **`sigma_u` and `sigma_slope` will not come out of a 3-plant pilot**, and those
 are the two that gate the design. That needs more devices, not more days.
 
-## Stage A — instrument baseline. Running now, needs no hardware.
+## Stage A — instrument baseline. Needs no hardware, but is NOT running yet.
 
 This is worth doing first regardless, and it follows directly from
 `instrument-stability.md`: the instrument drifts about **1.8 % peak-to-peak
@@ -56,23 +56,71 @@ Conditions: leave the resistor connected, do not touch the probe, do not
 recalibrate, do not reflash. Every disturbance shows up as a step and costs a
 day of the run.
 
-## Stage B — plants, with the reference channel active. Blocked on one wire.
+## Stage B — plants, with the reference channel active. Blocked on two things.
 
-1. Wire a **second 33 kΩ to GPIO 10** (node 2), positioned in the circuit
-   exactly as GPIO 18's is. **Do not move the existing one** — GPIO 18 needs
-   its own load, and the reference channel needs a resistor of its own. Two
-   resistors, not one relocated.
+**Both blockers are hardware and both are deferred until the parts arrive
+(decided 12 September 2026).** Neither is a fault; neither can be worked around
+in firmware.
 
-   All channels share one sense input: every measurement is
-   `ads.readADC_Differential_0_1()`, and nodes are multiplexed by which GPIO
-   is *driven*. So each channel's resistor must sit between its own GPIO and
-   the common sense node, with the sense node's return intact.
+### Blocker 1 — GPIO 10 has no Rref
 
-   Check it worked before going further: a correct 33 kΩ reads
-   **~380-400 mV** driven Vpp on `/diag?node=<n>`, matching the 396.4 mV the
-   stored calibration recorded for 33 kΩ. Anything near 90 mV means the
-   resistor is not completing the divider.
-2. Add the node in the portal, then:
+Each channel is a divider and needs **two** resistors in different positions:
+
+```
+  drive GPIO ──[ Rref ≈ 25 kΩ ]──┬──[ load ]── AGND
+                                 │
+                                 └── Probe A   (the shared sense node)
+```
+
+`Rref` sits **between the GPIO and Probe A** and is what carries excitation
+into the channel. The load sits **after** Probe A. Fitting the stored
+calibration to `V = K·R/(Rs+R)` gives `K = 698.3 mV` and `Rs ≈ 25,117 Ω`, RMS
+residual 2.41 mV — that `Rs` is GPIO 18's Rref, and GPIO 10 needs its own.
+
+Measured on GPIO 10 with a load fitted but no Rref: `driven_vpp_mv 0.4659`,
+`responds: false`, `noise_ratio_pct: 44.7`. The device's own verdict names the
+missing part exactly:
+
+> Excitation is not reaching the amplifier. Check Rref from the drive pin to
+> Probe A, the 330k bias resistor on EACH AD620 input to AGND, and that pin 5
+> (REF) is on the buffered mid-rail.
+
+All channels share one sense input — every measurement is
+`ads.readADC_Differential_0_1()`, and nodes are multiplexed by which GPIO is
+*driven*. So a channel with a load but no Rref is simply not connected to the
+excitation at all, which is what 0.47 mV means.
+
+Check it worked before going further: a correct 33 kΩ channel reads
+**~380-400 mV** driven Vpp on `/diag?node=<n>`, matching the 396.4 mV the
+stored calibration recorded for 33 kΩ. 90 mV, or 0.5 mV, means it is still
+wrong.
+
+### Blocker 2 — the plant is above the calibration ceiling
+
+Calibration version 9 has 4 usable points:
+
+| load | Vpp |
+|---|---|
+| 22 kΩ | 326.487 mV |
+| 33 kΩ | 396.418 mV |
+| 47 kΩ | 451.786 mV |
+| 68 kΩ | 513.422 mV |
+
+The plant on GPIO 18 reads **~520 mV, implying ~80 kΩ** — above the top anchor,
+so the resolver returns `-3.0` and `resolve_method` is `reject`. The instrument
+is working; it has no ruler that reaches that far. Extending the curve needs
+the **100 kΩ 0.1 % resistor** on the parts list.
+
+**Recalibration is deliberately deferred until then.** Recalibrating mid-run
+also invalidates any run in progress — see the last section.
+
+### When the parts are here
+
+1. Fit Rref (~25 kΩ) from GPIO 10 to Probe A, leaving GPIO 18 untouched, and
+   confirm `/diag?node=1` reads ~380-400 mV.
+2. Recapture calibration including the 100 kΩ point, so the span covers the
+   plant.
+3. Add the node in the portal, then:
 
 ```
 curl -X POST "http://<device>/config?ref_node=1&ref_ohms=33000"
@@ -82,11 +130,30 @@ curl -X POST "http://<device>/config?ref_node=1&ref_ohms=33000"
    `driftRefBaseVpp`, `driftGain` and `driftUpdates` deliberately — the old
    baseline was the Vpp of a different resistor and keeping it would apply a
    wild correction to every plant.
-3. Confirm `drift_active` goes true and `drift_updates` climbs.
-4. Move the plants onto the remaining channels and restart the 14 days.
+4. Confirm `drift_active` goes true and `drift_updates` climbs.
+5. Move the plants onto the remaining channels and start the 14 days.
 
 Do not start Stage B until `drift_active` is true. A pilot run without the
 reference channel measures the instrument and calls it biology.
+
+## Meanwhile: the device is uploading nothing
+
+With the plant above the ceiling, **every reading is rejected and nothing
+reaches the cloud.** Confirmed 12 September 2026:
+
+```
+telemetry_state: no_valid_reading    telemetry_idle_s: 254
+node 1 (GPIO 18): vpp 520.0 mV   z -3.0   resolve_method: reject
+```
+
+This is the failure mode from `plantae-silent-telemetry-stop` — now visible
+rather than silent, which is the whole point of the `telemetry_state` work, but
+still zero data.
+
+So the 14 days are **not ticking**. To collect anything useful before the parts
+arrive, GPIO 18 has to carry a load inside 22-68 kΩ — which is exactly Stage A:
+put the 33 kΩ back on GPIO 18, leave it alone, and the instrument baseline runs
+itself. That needs no parts, no recalibration and no second channel.
 
 ## Logging cadence — changed for this run
 
