@@ -105,8 +105,43 @@ String lastCloudCommand = "";
 String lastCloudCommandResult = "";
 String lastExecutedCommandId = "";
 unsigned long lastCloudCommandAt = 0;
-uint32_t cloudTelemetryAttempts = 0;
+uint32_t cloudTelemetryAttempts = 0;    // HTTP posts actually attempted
 uint32_t cloudTelemetrySuccesses = 0;
+
+// -------------------------------------------------------------
+// Why telemetry is not flowing
+// -------------------------------------------------------------
+// Measured failure, 11 Sep 2026: uploads stopped dead for 95 minutes and
+// NOTHING said so. pushTelemetryToSupabase() returns early when no node
+// produced a valid reading -- correct, a rejected reading must not be sent
+// -- but the early return left lastCloudHttpCode holding the 200 from the
+// last success. The portal, /wifi_status and the Supabase logs all showed a
+// healthy device while it recorded nothing.
+//
+// An instrument that is not measuring has to SAY it is not measuring.
+// "No error" and "no data" are different states and must not share one
+// representation.
+enum TelemetryState : uint8_t {
+  TELE_UNKNOWN = 0,    // nothing attempted yet this boot
+  TELE_OK,             // last cycle uploaded rows
+  TELE_NO_VALID_READ,  // measuring, but every node was rejected
+  TELE_OFFLINE,        // no Wi-Fi
+  TELE_NOT_CONFIGURED, // no cloud credentials
+  TELE_ERROR           // the POST itself failed
+};
+volatile TelemetryState telemetryState = TELE_UNKNOWN;
+uint32_t telemetryNoDataCycles = 0;     // consecutive cycles with nothing to send
+
+static const char* telemetryStateName(TelemetryState t) {
+  switch (t) {
+    case TELE_OK:             return "ok";
+    case TELE_NO_VALID_READ:  return "no_valid_reading";
+    case TELE_OFFLINE:        return "offline";
+    case TELE_NOT_CONFIGURED: return "not_configured";
+    case TELE_ERROR:          return "error";
+    default:                  return "unknown";
+  }
+}
 uint32_t cloudCommandAttempts = 0;
 uint32_t cloudCommandSuccesses = 0;
 String lastWiFiScanError = "";
@@ -1470,6 +1505,7 @@ header{position:sticky;top:0;z-index:100;padding:12px 0 4px;
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .warmbar{display:flex;flex-direction:column;gap:3px;margin:12px 0 0;padding:11px 16px;border:1px solid #fcd34d;background:#fffbeb;border-radius:14px;color:#78350f;font-size:.78rem;line-height:1.45}
 .warmbar b{font-weight:800}
+.teleBar{border-color:#fca5a5;background:#fef2f2;color:#7f1d1d}
 .mk{width:36px;height:36px;display:grid;place-items:center;flex:none}
 .mk svg{width:36px;height:36px;display:block}
 .hd b{font-size:1.15rem;font-weight:900;color:var(--title);letter-spacing:-.5px}
@@ -1637,6 +1673,15 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
      37-40 % worse scatter with nothing in the reading to show it. The
      numbers stay on screen -- hiding them would teach nobody anything --
      but the page says plainly that they are not yet trustworthy. -->
+<!-- Not measuring. The instrument can reject every reading indefinitely --
+     probe off, electrode dry, load outside the calibrated span -- and until
+     this bar existed the page looked perfectly healthy while nothing was
+     recorded. -->
+<div class="wrap"><div id="teleBar" class="warmbar teleBar" hidden>
+  <b id="teleTitle">Not recording</b>
+  <span id="teleMsg">&mdash;</span>
+</div></div>
+
 <div class="wrap"><div id="warmBar" class="warmbar" hidden>
   <b>Instrument warming up</b>
   <span>Readings are live but noisier than normal for another <b id="warmLeft">&mdash;</b>. Measured: scatter is 37&ndash;40 % worse in the first ten minutes after power-up. Let it settle before calibrating or recording a result.</span>
@@ -2532,6 +2577,25 @@ function renderFleet(nodes){
 function tick(){
  get('/live',function(d){
   $('netDot').className='dot'+(d.ok?' on':'');
+  var tb=$('teleBar');
+  if(tb){
+   var st=d.telemetry_state, idle=d.telemetry_idle_s, cyc=d.telemetry_nodata_cycles||0;
+   /* One rejected cycle is routine. Persisting is not. */
+   var bad = (st==='no_valid_reading'&&cyc>20)||st==='error'||
+             (st==='offline'&&idle>300)||(st==='not_configured');
+   tb.hidden=!bad;
+   if(bad){
+    var mins = (idle==null||idle<0) ? null : Math.round(idle/60);
+    var why = st==='no_valid_reading'
+       ? 'Every reading is being rejected, so nothing is being uploaded. The signal is outside the calibrated range — check the probe, the electrodes and the reference resistor.'
+       : st==='error' ? 'The upload is failing. Open System for the error.'
+       : st==='offline' ? 'No Wi-Fi, so readings are queued on the device.'
+       : 'No cloud credentials are set, so nothing is being uploaded.';
+    $('teleTitle').textContent = (st==='no_valid_reading') ? 'Not recording — readings rejected' : 'Not recording';
+    $('teleMsg').innerHTML = why + (mins===null ? ' Nothing has uploaded yet this boot.'
+        : ' Last upload <b>'+(mins<1?'under a minute':mins+' min')+'</b> ago.');
+   }
+  }
   var wb=$('warmBar');
   if(wb){
    wb.hidden = !d.warm_up;
@@ -3709,6 +3773,13 @@ void handleWiFiStatus() {
   json += ",\"wifi_scan_age_s\":" + String(lastWiFiScanAt == 0 ? -1L : (long)((millis() - lastWiFiScanAt) / 1000UL));
   json += ",\"telemetry_attempts\":" + String(cloudTelemetryAttempts);
   json += ",\"telemetry_successes\":" + String(cloudTelemetrySuccesses);
+  // What the device is actually doing, and for how long. cloud_http alone
+  // reports the last SUCCESS and goes stale the moment uploading stops.
+  json += ",\"telemetry_state\":\"" + String(telemetryStateName(telemetryState)) + "\"";
+  json += ",\"telemetry_nodata_cycles\":" + String(telemetryNoDataCycles);
+  json += ",\"telemetry_idle_s\":" +
+          String(lastTelemetrySuccessAt == 0 ? -1L
+                 : (long)((millis() - lastTelemetrySuccessAt) / 1000UL));
   json += ",\"command_attempts\":" + String(cloudCommandAttempts);
   json += ",\"command_successes\":" + String(cloudCommandSuccesses);
   json += ",\"boot_reset_reason\":\"" + jsonEscape(bootResetReasonText) + "\"";
@@ -5329,6 +5400,11 @@ void handleLiveData() {
   json += ",\"drift_pct\":" + String((driftGain - 1.0f) * 100.0f, 3);
   json += ",\"drift_active\":" + String(driftActive() ? "true" : "false");
   json += ",\"warm_up\":" + String(warmUpNow() ? "true" : "false");
+  json += ",\"telemetry_state\":\"" + String(telemetryStateName(telemetryState)) + "\"";
+  json += ",\"telemetry_nodata_cycles\":" + String(telemetryNoDataCycles);
+  json += ",\"telemetry_idle_s\":" +
+          String(lastTelemetrySuccessAt == 0 ? -1L
+                 : (long)((millis() - lastTelemetrySuccessAt) / 1000UL));
   json += ",\"warmup_remaining_ms\":" + String(
             warmUpNow() ? (uint32_t)(WARMUP_SETTLE_MS - millis()) : 0UL);
   json += ",\"server_uptime_ms\":" + String(millis());
@@ -9376,9 +9452,14 @@ static String provenanceJson(uint8_t n, bool zValid, bool zComp25Valid, uint32_t
 
 void pushTelemetryToSupabase() {
   lastTelemetryHttpCode = 0;
-  cloudTelemetryAttempts++;
   lastTelemetryError = "";
-  if (!cloudSync || WiFi.status() != WL_CONNECTED || !supabaseConfigured()) return;
+  // cloudTelemetryAttempts counts HTTP POSTS, not invocations. Counting every
+  // call made "5001 attempts / 1430 successes" look like a flaky network when
+  // in fact nothing had been posted for 95 minutes.
+  if (!cloudSync || WiFi.status() != WL_CONNECTED || !supabaseConfigured()) {
+    telemetryState = (!cloudSync || !supabaseConfigured()) ? TELE_NOT_CONFIGURED : TELE_OFFLINE;
+    return;
+  }
 
   struct TelemetrySnapshot {
     float z, vpp, soil, anomaly, quality, matchedOhms, matchErrorPct;
@@ -9553,10 +9634,19 @@ void pushTelemetryToSupabase() {
   }
   rows += "]";
 
-  // Nothing worth sending. Silent by design: a cycle where no node had a valid
-  // reading is normal (mid-calibration, probe out of range, warming up) and is
-  // not an error to report or retry.
-  if (emitted == 0) return;
+  // Nothing worth sending. Still not an error and still not retried -- a
+  // rejected reading must never be uploaded -- but no longer SILENT. One such
+  // cycle is routine (mid-calibration, probe out of range, warming up);
+  // hundreds in a row means the instrument has stopped measuring, and that
+  // must be visible without reading the ADC by hand.
+  if (emitted == 0) {
+    telemetryNoDataCycles++;
+    telemetryState = TELE_NO_VALID_READ;
+    lastTelemetryError = "no node produced a valid reading";
+    return;
+  }
+  telemetryNoDataCycles = 0;
+  cloudTelemetryAttempts++;
 
   String body = "{\"p_device_id\":\"" + jsonEscape(String(cloudUUID)) +
                 "\",\"p_device_token\":\"" + jsonEscape(String(cloudToken)) +
@@ -9589,9 +9679,11 @@ void pushTelemetryToSupabase() {
       if (sentAny[i]) { lastPushedSeq[i] = sentSeq[i]; lastPushedSeqValid[i] = true; }
     }
     cloudTelemetrySuccesses++;
+    telemetryState = TELE_OK;
   } else {
     lastTelemetryError = "HTTP " + String(code) + ": " + supabaseErrorBody(https);
     lastCloudError = lastTelemetryError;
+    telemetryState = TELE_ERROR;
   }
   https.end();
 }
