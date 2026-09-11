@@ -10,3 +10,7 @@ build/
 
 # Local scratch
 _*.html
+
+# Python bytecode from running the analysis scripts
+__pycache__/
+*.pyc
