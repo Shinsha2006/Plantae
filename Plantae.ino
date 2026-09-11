@@ -10410,13 +10410,32 @@ static float displaySmooth(uint8_t idx, uint8_t ch, float raw) {
 // resolves as an impedance above its ceiling. That over-range reading is the
 // open-circuit signature, and it is why this asks the curve rather than
 // comparing raw millivolts: the curve already knows this channel's gain.
-static bool nodeProbeLooksConnected(uint8_t idx) {
+// Three-valued on purpose. Returning "absent" when the channel has no
+// calibration made a newly wired node UNDETECTABLE: this test asks the
+// channel's own model, a fresh channel has no model, so it reported absent
+// forever -- and the auto-drop below then undid any manual /save_nodes three
+// cycles later. Detection needed a model; fitting a model needed the node
+// active. Wiring 33 k to GPIO 10 on 12 Sep hit exactly this.
+//
+// An uncalibrated channel now yields NODE_PRESENCE_UNKNOWN, which neither
+// adds nor drops it. Manual configuration sticks until there is a model
+// to judge by, which is what lets a new channel be calibrated at all.
+#define NODE_PRESENCE_ABSENT   0
+#define NODE_PRESENCE_PRESENT  1
+#define NODE_PRESENCE_UNKNOWN  2
+
+static uint8_t nodeProbeLooksConnected(uint8_t idx) {
   float noiseMv = 0.0f, qualityPct = 0.0f;
   const float vpp = measurePrecisionVpp(idx, noiseMv, qualityPct);
-  if (!isfinite(vpp) || vpp <= 0.0f) return false;
+  if (!isfinite(vpp) || vpp <= 0.0f) return NODE_PRESENCE_ABSENT;
 
   const float r = precisionModelPredictR(idx, vpp);
-  if (!isfinite(r) || r <= 0.0f) return false;
+  if (!isfinite(r) || r <= 0.0f) {
+    // No usable model. Say so rather than guessing: a raw-millivolt threshold
+    // would need this channel's gain, which is precisely what is missing.
+    return precisionCalibrationReady(idx) ? NODE_PRESENCE_ABSENT
+                                          : NODE_PRESENCE_UNKNOWN;
+  }
 
   // Allow half a decade above the audited ceiling before calling it open: a
   // dry or freshly inserted probe reads high before it settles, and retiring a
@@ -10424,12 +10443,15 @@ static bool nodeProbeLooksConnected(uint8_t idx) {
   const float ceiling = (precisionResolvableMaxOhm[idx] > 0.0f)
                         ? precisionResolvableMaxOhm[idx] * 1.5f
                         : 150000.0f;
-  return r < ceiling;
+  return (r < ceiling) ? NODE_PRESENCE_PRESENT : NODE_PRESENCE_ABSENT;
 }
 
 // Debounced in both directions. One open reading -- a sweep throwaway, a
 // nudged probe, a hand brushing the pot -- must not add or drop a node.
-static void applyNodePresence(uint8_t idx, bool here) {
+static void applyNodePresence(uint8_t idx, uint8_t presence) {
+  // No opinion: leave the streaks and the node count exactly as they are.
+  if (presence == NODE_PRESENCE_UNKNOWN) return;
+  const bool here = (presence == NODE_PRESENCE_PRESENT);
   if (here) {
     nodeAbsentStreak[idx] = 0;
     if (nodePresentStreak[idx] < 255) nodePresentStreak[idx]++;
@@ -10519,7 +10541,7 @@ void hardwareMeasurementTask(void* parameter) {
         if (probeIdx < MAX_PLANTS && plantGpioIsSafe(plants[probeIdx].gpio)) {
           if (hwAcquire(3000)) {
             precisionCalibrationInProgress = true;
-            const bool here = nodeProbeLooksConnected(probeIdx);
+            const uint8_t here = nodeProbeLooksConnected(probeIdx);
             precisionCalibrationInProgress = false;
             lastDrivenChannel = 0xFF;
             hwRelease();

@@ -58,8 +58,20 @@ day of the run.
 
 ## Stage B — plants, with the reference channel active. Blocked on one wire.
 
-1. Wire the **33 kΩ reference to GPIO 10** (node 2), the same way GPIO 18 is
-   wired.
+1. Wire a **second 33 kΩ to GPIO 10** (node 2), positioned in the circuit
+   exactly as GPIO 18's is. **Do not move the existing one** — GPIO 18 needs
+   its own load, and the reference channel needs a resistor of its own. Two
+   resistors, not one relocated.
+
+   All channels share one sense input: every measurement is
+   `ads.readADC_Differential_0_1()`, and nodes are multiplexed by which GPIO
+   is *driven*. So each channel's resistor must sit between its own GPIO and
+   the common sense node, with the sense node's return intact.
+
+   Check it worked before going further: a correct 33 kΩ reads
+   **~380-400 mV** driven Vpp on `/diag?node=<n>`, matching the 396.4 mV the
+   stored calibration recorded for 33 kΩ. Anything near 90 mV means the
+   resistor is not completing the divider.
 2. Add the node in the portal, then:
 
 ```
