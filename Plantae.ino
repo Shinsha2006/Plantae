@@ -87,7 +87,19 @@ unsigned long lastCalibrationUploadAt = 0;
 unsigned long lastHeartbeatAt = 0;
 #define PLANTAE_FIRMWARE_VERSION "5.0.1-obsfix"
 #define HEARTBEAT_INTERVAL_MS 30000UL
-const unsigned long CLOUD_PUSH_INTERVAL_MS = 2000UL;
+// How often the live push sends a snapshot. 2 s is right for a bench session
+// where you want the portal to react; it is wrong for a multi-week run.
+//
+// Measured 11 Sep 2026: at 2 s this produces ~1,187 rows/hour, so a 14-day
+// Phase 0 would add ~399,000 rows and take telemetry_logs from 137 MB past
+// the 500 MB Supabase free-tier ceiling. The pilot would die around day 10
+// and the only symptom would be uploads beginning to fail.
+//
+// A drift study does not need 3-second resolution -- the analysis works on
+// per-minute means. 60 s gives ~20,000 rows over 14 days, about 5 MB.
+#define CLOUD_PUSH_MIN_S   2UL
+#define CLOUD_PUSH_MAX_S   3600UL
+unsigned long cloudPushIntervalMs = 2000UL;   // runtime, NVS-persisted
 const unsigned long CLOUD_PULL_INTERVAL_MS = 30000UL;
 const unsigned long CLOUD_COMMAND_INTERVAL_MS = 5000UL;
 const unsigned long WIFI_RETRY_INTERVAL_MS = 10000UL;
@@ -4324,6 +4336,7 @@ void handleGetSettings() {
   json += ",\"soil_wet\":" + String(soilWetRaw);
   json += ",\"alpha\":" + String(ewmaAlpha, 2);
   json += ",\"log_int\":" + String(flashLogIntervalMs / 1000UL);
+  json += ",\"push_int\":" + String(cloudPushIntervalMs / 1000UL);
   json += ",\"ssid\":\"" + jsonEscape(String(staSsid)) + "\"";
   json += ",\"has_pass\":" + String(strlen(staPassword) > 0 ? "true" : "false");
   json += ",\"c_uuid\":\"" + jsonEscape(String(cloudUUID)) + "\"";
@@ -4361,6 +4374,7 @@ void handleSaveSettings() {
   if (server.hasArg("soil_wet"))  soilWetRaw = server.arg("soil_wet").toInt();
   if (server.hasArg("alpha"))     ewmaAlpha  = server.arg("alpha").toFloat();
   if (server.hasArg("log_int"))   flashLogIntervalMs = server.arg("log_int").toInt() * 1000;
+  if (server.hasArg("push_int"))  cloudPushIntervalMs = (unsigned long)server.arg("push_int").toInt() * 1000UL;
   if (server.hasArg("ssid")) {
     String s = server.arg("ssid");
     s.trim();
@@ -4391,6 +4405,8 @@ void handleSaveSettings() {
   }
   ewmaAlpha = constrain(ewmaAlpha, 0.01f, 0.99f);
   flashLogIntervalMs = constrain(flashLogIntervalMs, 1000UL, 60000UL);
+  cloudPushIntervalMs = constrain(cloudPushIntervalMs,
+                                  CLOUD_PUSH_MIN_S * 1000UL, CLOUD_PUSH_MAX_S * 1000UL);
 
   if (nvsLock()) {
     prefs.begin("plantae_sys", false);
@@ -4398,6 +4414,7 @@ void handleSaveSettings() {
     prefs.putInt("soil_wet", soilWetRaw);
     prefs.putFloat("alpha", ewmaAlpha);
     prefs.putULong("flash_int", flashLogIntervalMs);
+    prefs.putULong("push_int", cloudPushIntervalMs);
     prefs.putString("sta_ssid", String(staSsid));
     prefs.putString("sta_pass", String(staPassword));
     prefs.putBool("c_sync", cloudSync);
@@ -10015,6 +10032,7 @@ bool executeCloudCommand(const String& command, const String& payload, String& r
     if (nvsLock()) {
       prefs.begin("plantae_sys", false);
       prefs.putULong("flash_int", flashLogIntervalMs);
+    prefs.putULong("push_int", cloudPushIntervalMs);
       prefs.end();
       nvsUnlock();
     }
@@ -10959,7 +10977,7 @@ void cloudWorkerTask(void* parameter) {
           if (cloudMutex) xSemaphoreGive(cloudMutex);
         }
       }
-      if (now - lastPushRun >= CLOUD_PUSH_INTERVAL_MS) {
+      if (now - lastPushRun >= cloudPushIntervalMs) {
         lastPushRun = now;
         if (!cloudMutex || xSemaphoreTake(cloudMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
           if (!networkMutex || xSemaphoreTake(networkMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -11563,6 +11581,7 @@ void setup() {
   if (nvsLock()) {
     prefs.begin("plantae_sys", true);
     flashLogIntervalMs = prefs.getULong("flash_int", 10000);
+    cloudPushIntervalMs = prefs.getULong("push_int", 2000UL);
     ewmaAlpha = prefs.getFloat("alpha", 0.15f);
     soilDryRaw = prefs.getInt("soil_dry", 18500);
     soilWetRaw = prefs.getInt("soil_wet", 8200);
