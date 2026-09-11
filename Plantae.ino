@@ -2987,7 +2987,9 @@ function diag(){
  $('diagOut').innerHTML='<p class="note">Driving node '+(+n+1)+'… about 2 seconds.</p>';
  get('/diag?node='+n,function(d){
   $('diagGo').disabled=false;$('diagGo').textContent='Run signal check';
-  var good=d.drive_ok!==false&&d.responds&&d.noise_ratio_pct<=20;
+  /* drive_ok alone was the old test, and it passed while nothing was
+     coming out. Require observed output too. */
+  var good=d.drive_ok!==false&&d.drive_output_ok!==false&&d.responds&&d.noise_ratio_pct<=20;
   $('diagOut').innerHTML=
    '<div class="msg on '+(good?'ok':'bad')+'">'+esc(d.verdict)+'</div>'+
    '<table><tbody>'+
@@ -2997,7 +2999,19 @@ function diag(){
    row('Responds to drive',d.responds?'<span class="tag ok">yes</span>':'<span class="tag bad">no</span>')+
    row('PGA gain index',d.gain_index)+
    row('Clipping',d.saturated?'<span class="tag bad">yes</span>':'no')+
-   row('Excitation generator',d.drive_ok?'<span class="tag ok">running</span> '+d.drive_freq_hz+' Hz · '+d.drive_res_bits+'-bit':'<span class="tag bad">did not start</span>')+
+   /* "Configured" is not "producing". drive_ok read `running` for hours while
+      the excitation was dead, so the amplitude that actually came back is
+      shown on the same row and cannot be mistaken for it. */
+   row('Excitation generator',d.drive_ok
+       ?'<span class="tag ok">configured</span> '+d.drive_freq_hz+' Hz · '+d.drive_res_bits+'-bit'
+       :'<span class="tag bad">did not start</span>')+
+   row('Excitation output',(d.drive_last_vpp_mv!=null&&d.drive_output_ok!=null)
+       ?((d.drive_output_ok?'<span class="tag ok">present</span> ':'<span class="tag bad">none detected</span> ')
+         +(+d.drive_last_vpp_mv).toFixed(1)+' mV last cycle')
+       :'—')+
+   row('Drive re-attachments',(d.drive_reattachments!=null
+       ?d.drive_reattachments+(d.drive_reject_streak?' · '+d.drive_reject_streak+' rejected in a row':'')
+       :'—'))+
    row('Waited for hardware',(d.wait_ms!=null?d.wait_ms+' ms':'—'))+
    '</tbody></table>';
  },function(why){
@@ -5781,6 +5795,57 @@ static bool sineStart(uint8_t gpio, uint32_t driveHz) {
 // redundant re-attach can be skipped. 0xFF means "nothing attached".
 // (Declared near the top; initialised here.)
 
+// -------------------------------------------------------------
+// Drive dropout watchdog
+// -------------------------------------------------------------
+// Measured failure, 11 Sep 2026. The excitation stopped and the device sat
+// dead for hours: every reading rejected, nothing uploaded, and drive_ok
+// still reporting true. It only recovered when a bench-console `sweep` was
+// run by hand.
+//
+// The reason it could not self-heal is the early return below. It skips the
+// attach when the CACHED state says this channel is already driving at this
+// frequency -- so once the peripheral stops producing output while that
+// cache still says "attached", nothing ever re-attaches it. The manual sweep
+// worked only because it walks 30-200 Hz, and coming back to 30 Hz makes
+// `freq == driveAttachedFreq` false.
+//
+// The periodic dispersion sweep would normally do the same every
+// cfgSweepMinutes, which is why this is rare -- but it is skipped whenever
+// hwAcquire() fails or a web handler has asked for the hardware, and a
+// busy portal can starve it indefinitely.
+//
+// So: after a long run of rejected readings, force one fresh attach.
+// Deliberately conservative. Re-attaching restarts the LEDC timer and
+// disturbs the operating point the 10 uF coupling capacitor just spent
+// 650 ms settling into, so thrashing it would be its own bug. 120 cycles is
+// roughly two minutes, and the cooldown caps this at one extra settle per
+// five minutes while the instrument is already producing nothing usable.
+#define DRIVE_STUCK_CYCLES          120
+#define DRIVE_REATTACH_COOLDOWN_MS  300000UL
+#define DRIVE_MIN_OUTPUT_VPP_MV     20.0f
+
+volatile bool driveForceReattach  = false;
+uint32_t      driveRejectStreak   = 0;
+uint32_t      driveReattachCount  = 0;
+unsigned long driveLastReattachMs = 0;
+float         driveLastVppMv      = NAN;   // what the ADC actually saw last cycle
+
+// Called once per measurement cycle with whether the reading resolved.
+static void driveObserveCycle(bool resolved, float vppMv) {
+  driveLastVppMv = vppMv;
+  if (resolved) { driveRejectStreak = 0; return; }
+  ++driveRejectStreak;
+  if (!driveShouldReattach(driveRejectStreak, DRIVE_STUCK_CYCLES,
+                           driveLastReattachMs != 0,
+                           (uint32_t)(millis() - driveLastReattachMs),
+                           DRIVE_REATTACH_COOLDOWN_MS)) return;
+  driveForceReattach  = true;
+  driveLastReattachMs = millis();
+  driveReattachCount++;
+  driveRejectStreak   = 0;
+}
+
 void enablePlantDriveFreq(uint8_t plantIdx, uint32_t freq) {
   // Already driving exactly this channel at this frequency: do nothing.
   //
@@ -5799,10 +5864,15 @@ void enablePlantDriveFreq(uint8_t plantIdx, uint32_t freq) {
   // The waveform is part of the identity of "already driving this": switching
   // square<->sine changes the amplitude by ~29 %, so a stale match here would
   // silently keep the old waveform running.
-  if (plantIdx == driveAttachedIdx && freq == driveAttachedFreq &&
+  // driveForceReattach is the watchdog's override: the cached state can be
+  // stale in exactly the way that leaves the probe dead, so one forced pass
+  // through the attach below is the only way back.
+  if (!driveForceReattach &&
+      plantIdx == driveAttachedIdx && freq == driveAttachedFreq &&
       driveAttachOk && driveAttachedSine == cfgWaveSine) {
     return;
   }
+  driveForceReattach = false;
 
   // Iterate over MAX_PLANTS, not numActivePlants: if the active-node count is
   // ever reduced at runtime, a channel that was previously driven would
@@ -10556,6 +10626,10 @@ void hardwareMeasurementTask(void* parameter) {
 
     float measuredR = resistanceFromPrecisionVpp(plantIdx, correctedVpp);
 
+    // Watchdog: a long run of unresolvable readings is the signature of a
+    // dead excitation, and the drive cannot notice that by itself.
+    driveObserveCycle(measuredR > 0.0f, measuredVpp);
+
     if (measuredR == -2.0f) {
       p.rawZ = -2.0f;
       p.filteredZ = -2.0f;
@@ -11671,6 +11745,17 @@ void setup() {
     j += ",\"offset_pct_fs\":" + String(offPct, 1);
     j += ",\"full_scale_mv\":" + String(fs, 1);
     j += ",\"drive_ok\":"; j += driveAttachOk ? "true" : "false";
+    // drive_ok means "ledcAttach() succeeded", i.e. the generator was
+    // CONFIGURED. It said true throughout the day the excitation was dead.
+    // These three say what actually came back, so the two can never be
+    // confused again. drive_output_ok is a floor test for "any output at
+    // all" -- it cannot tell a weak drive from a low load, which is why the
+    // measured millivolts are published beside it rather than hidden.
+    j += ",\"drive_output_ok\":";
+    j += (isfinite(driveLastVppMv) && driveLastVppMv >= DRIVE_MIN_OUTPUT_VPP_MV) ? "true" : "false";
+    j += ",\"drive_last_vpp_mv\":" + String(isfinite(driveLastVppMv) ? driveLastVppMv : 0.0f, 2);
+    j += ",\"drive_reattachments\":" + String(driveReattachCount);
+    j += ",\"drive_reject_streak\":" + String(driveRejectStreak);
     j += ",\"drive_res_bits\":" + String((int)driveResolutionBits);
     j += ",\"drive_freq_hz\":" + String(PRECISION_TEST_FREQ_HZ);
 

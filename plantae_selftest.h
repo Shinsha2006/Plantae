@@ -153,6 +153,29 @@ static inline int plantaeSelfTest(PlantaeCheckFn report, void* ctx) {
   }
 
   // -----------------------------------------------------------------
+  // Drive dropout watchdog
+  // -----------------------------------------------------------------
+  // The device sat dead for hours because nothing re-attached the drive.
+  // These pin both halves: it must fire when stuck, and must not thrash.
+  {
+    const uint32_t STUCK = 120, COOL = 300000;
+    CHK("drive/quiet-below-threshold",
+        !driveShouldReattach(119, STUCK, false, 0, COOL),
+        "one short run of rejects is routine, not a dead drive");
+    CHK("drive/fires-at-threshold",
+        driveShouldReattach(120, STUCK, false, 0, COOL),
+        "first time stuck, nothing to wait for");
+    CHK("drive/respects-cooldown",
+        !driveShouldReattach(500, STUCK, true, COOL - 1, COOL),
+        "re-attach disturbs a 650 ms coupling-cap settle; must not thrash");
+    CHK("drive/fires-again-after-cooldown",
+        driveShouldReattach(120, STUCK, true, COOL, COOL), nullptr);
+    CHK("drive/never-fires-while-resolving",
+        !driveShouldReattach(0, STUCK, true, COOL * 10, COOL),
+        "a resolving instrument must never be disturbed");
+  }
+
+  // -----------------------------------------------------------------
   // Warm-up gate
   // -----------------------------------------------------------------
   CHK("warmup/at-boot", warmUpAt(0UL), nullptr);

@@ -158,6 +158,26 @@ static inline float precisionDRdVWith(uint8_t kind, float A, float B,
 // (F = 2.60 and 2.88, p = 3.0e-4 and 7.7e-5). The instrument is still
 // settling and NOTHING IN THE READING SHOWS IT: vpp looks clean, sigma
 // looks plausible, isfinite() passes. Only the clock knows.
+// ---------------------------------------------------------------------
+// Drive dropout watchdog: should we force a re-attach?
+// ---------------------------------------------------------------------
+// Pure so the cooldown can be tested without waiting five minutes. The
+// caller supplies the clock.
+//
+// Re-attaching is not free -- it restarts the LEDC timer and disturbs the
+// operating point the coupling capacitor spent 650 ms settling into -- so
+// this must fire rarely: only after a long run of unresolvable readings,
+// and never more often than the cooldown.
+static inline bool driveShouldReattach(uint32_t rejectStreak,
+                                       uint32_t stuckCycles,
+                                       bool     everReattached,
+                                       uint32_t msSinceLastReattach,
+                                       uint32_t cooldownMs) {
+  if (rejectStreak < stuckCycles) return false;
+  if (everReattached && msSinceLastReattach < cooldownMs) return false;
+  return true;
+}
+
 #define WARMUP_SETTLE_MS     600000UL   // 10 min
 static inline bool warmUpAt(uint32_t uptimeMs) { return uptimeMs < WARMUP_SETTLE_MS; }
 
