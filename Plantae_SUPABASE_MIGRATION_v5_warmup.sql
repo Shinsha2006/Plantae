@@ -49,3 +49,32 @@ comment on view public.telemetry_settled is
   'telemetry_logs minus warm-up readings. Default source for trends and '
   'for the Phase 0 variance estimates. Pre-migration rows (warm_up NULL) '
   'are included.';
+
+-- ---------------------------------------------------------------------------
+--  v5b -- the ingest path, applied 11 Sep 2026
+--
+--  Adding the column was only half the job. The device does not INSERT; it
+--  calls push_device_telemetry(p_device_id, p_device_token, p_rows), and that
+--  function's jsonb_to_recordset(...) column list is the real schema as far
+--  as ingest is concerned. A key absent from that list is discarded with no
+--  error and no warning.
+--
+--  Symptom: telemetry_logs.warm_up existed, the firmware was sending the
+--  flag, rows arrived -- and every warm_up was NULL.
+--
+--  This is the THIRD time this shape has bitten the project. The function
+--  already carried a comment about calibration_reference_ohms being "dropped
+--  silently by the previous migration".
+--
+--  RULE: when the firmware starts sending a new field, change BOTH
+--        1. the table   (alter table ... add column)
+--        2. the RPC     (jsonb_to_recordset list + insert + select)
+--        and then verify a real row carries it, rather than assuming.
+--
+--  The full CREATE OR REPLACE is applied as migration
+--  v5b_push_device_telemetry_accepts_warm_up; it adds exactly three things
+--  to push_device_telemetry:
+--      insert column list ... device_uptime_ms, warm_up,
+--      select list        ... r.device_uptime_ms, r.warm_up,
+--      recordset          ... warm_up  boolean,
+-- ---------------------------------------------------------------------------
