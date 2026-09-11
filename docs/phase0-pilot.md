@@ -83,17 +83,22 @@ Over 14 days that is ~399,000 rows, taking `telemetry_logs` from 137 MB past
 the **500 MB Supabase free-tier ceiling**. The pilot would have died around
 day 10, and the only symptom would have been uploads beginning to fail.
 
-The interval is now a runtime setting, NVS-persisted, and set to **60 s** for
-the pilot:
+The interval is now a runtime setting, NVS-persisted. **Both** upload paths
+have to be slowed: setting only `push_int` changed nothing measurable, because
+the store-and-forward journal was still appending every 5 s and draining
+continuously. Measured after setting `push_int` alone: 38 rows in 5 minutes,
+essentially unchanged.
 
 ```
-curl -X POST "http://<device>/save_settings?push_int=60"     # pilot
-curl -X POST "http://<device>/save_settings?push_int=2"      # back to bench
+curl -X POST "http://<device>/save_settings?push_int=60&log_int=60"   # pilot
+curl -X POST "http://<device>/save_settings?push_int=2&log_int=5"     # bench
 ```
 
-60 s gives ~20,000 rows over 14 days, about 5 MB. The analysis works on
-per-minute means, so nothing is lost. The device portal still updates live —
-only the cloud push slows.
+Measured after both: **1.8 rows/min**, projecting **36,288 rows over 14 days**,
+roughly 32 MB. Against 137 MB already stored and a 500 MB ceiling, that is
+comfortable. The analysis works on per-minute means so nothing is lost, and
+the device portal still updates live — it reads the device directly and only
+the cloud push slows.
 
 ## Day 14
 
