@@ -173,6 +173,20 @@ static inline int plantaeSelfTest(PlantaeCheckFn report, void* ctx) {
     CHK("drive/never-fires-while-resolving",
         !driveShouldReattach(0, STUCK, true, COOL * 10, COOL),
         "a resolving instrument must never be disturbed");
+
+    // Who is allowed to testify that the drive is dead. Node 2 sat
+    // configured-but-unwired on 12 Sep 2026 and re-attached the drive twice
+    // in 25 min while node 0 was measuring 241 mV perfectly well.
+    CHK("drive/uncalibrated-node-cannot-testify",
+        driveClassifyObservation(false, false) == DRIVE_OBS_IGNORE,
+        "a node with no curve rejects whether or not the drive is alive");
+    CHK("drive/calibrated-reject-is-evidence",
+        driveClassifyObservation(true, false) == DRIVE_OBS_COUNT, nullptr);
+    CHK("drive/resolving-clears-the-streak",
+        driveClassifyObservation(true, true) == DRIVE_OBS_CLEAR, nullptr);
+    CHK("drive/resolving-outranks-calibration-state",
+        driveClassifyObservation(false, true) == DRIVE_OBS_CLEAR,
+        "a reading that resolved proves the excitation, whatever else is true");
   }
 
   // -----------------------------------------------------------------

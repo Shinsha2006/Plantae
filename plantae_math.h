@@ -178,6 +178,34 @@ static inline bool driveShouldReattach(uint32_t rejectStreak,
   return true;
 }
 
+// Which nodes are allowed to testify about the excitation.
+//
+// The watchdog above counts unresolvable readings as evidence that the drive
+// has died. That inference is only valid from a node that WOULD resolve if the
+// drive were healthy. A channel with no usable calibration curve cannot resolve
+// under any circumstances, so its rejections say nothing about the drive -- and
+// counting them is a category error that manufactures a dead-drive verdict out
+// of a channel nobody has wired yet.
+//
+// Observed 12 Sep 2026: node 2 was configured but had no Rref fitted, so every
+// cycle it contributed a rejection. driveRejectStreak reached 41 and the drive
+// was re-attached twice in 25 minutes while node 0 was measuring 241 mV
+// perfectly well. Each re-attach restarts the LEDC timer and disturbs the
+// coupling-cap settle, so the phantom channel was adding noise to the real one.
+typedef enum {
+  DRIVE_OBS_IGNORE = 0,   // cannot testify -- leave the streak untouched
+  DRIVE_OBS_CLEAR  = 1,   // resolved, so the excitation is demonstrably alive
+  DRIVE_OBS_COUNT  = 2    // a witness rejected -- evidence of a dead drive
+} DriveObservation;
+
+static inline DriveObservation driveClassifyObservation(bool calibrationReady,
+                                                        bool resolved) {
+  // Order matters: resolving proves the drive regardless of anything else.
+  if (resolved)          return DRIVE_OBS_CLEAR;
+  if (!calibrationReady) return DRIVE_OBS_IGNORE;
+  return DRIVE_OBS_COUNT;
+}
+
 #define WARMUP_SETTLE_MS     600000UL   // 10 min
 static inline bool warmUpAt(uint32_t uptimeMs) { return uptimeMs < WARMUP_SETTLE_MS; }
 

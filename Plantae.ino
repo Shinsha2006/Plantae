@@ -3001,7 +3001,7 @@ function diag(){
   $('diagGo').disabled=false;$('diagGo').textContent='Run signal check';
   /* drive_ok alone was the old test, and it passed while nothing was
      coming out. Require observed output too. */
-  var good=d.drive_ok!==false&&d.drive_output_ok!==false&&d.responds&&d.noise_ratio_pct<=20;
+  var good=d.drive_ok!==false&&(d.drive_observed===false||d.drive_output_ok!==false)&&d.responds&&d.noise_ratio_pct<=20;
   $('diagOut').innerHTML=
    '<div class="msg on '+(good?'ok':'bad')+'">'+esc(d.verdict)+'</div>'+
    '<table><tbody>'+
@@ -3017,7 +3017,9 @@ function diag(){
    row('Excitation generator',d.drive_ok
        ?'<span class="tag ok">configured</span> '+d.drive_freq_hz+' Hz · '+d.drive_res_bits+'-bit'
        :'<span class="tag bad">did not start</span>')+
-   row('Excitation output',(d.drive_last_vpp_mv!=null&&d.drive_output_ok!=null)
+   row('Excitation output',(d.drive_observed===false)
+       ?'<span class="tag">not observed</span> no calibrated node has reported yet'
+       :(d.drive_last_vpp_mv!=null&&d.drive_output_ok!=null)
        ?((d.drive_output_ok?'<span class="tag ok">present</span> ':'<span class="tag bad">none detected</span> ')
          +(+d.drive_last_vpp_mv).toFixed(1)+' mV last cycle')
        :'—')+
@@ -5847,11 +5849,24 @@ uint32_t      driveRejectStreak   = 0;
 uint32_t      driveReattachCount  = 0;
 unsigned long driveLastReattachMs = 0;
 float         driveLastVppMv      = NAN;   // what the ADC actually saw last cycle
+bool          driveObservedVpp    = false; // has any witness reported at all?
 
-// Called once per measurement cycle with whether the reading resolved.
-static void driveObserveCycle(bool resolved, float vppMv) {
-  driveLastVppMv = vppMv;
-  if (resolved) { driveRejectStreak = 0; return; }
+// Called once per node per measurement cycle with whether the reading
+// resolved. Nodes that cannot resolve even with a healthy drive are ignored
+// entirely -- see driveClassifyObservation() for why, and for the phantom
+// channel that made this necessary.
+static void driveObserveCycle(uint8_t plantIdx, bool resolved, float vppMv) {
+  const DriveObservation obs =
+      driveClassifyObservation(precisionCalibrationReady(plantIdx), resolved);
+  if (obs == DRIVE_OBS_IGNORE) return;
+
+  // Only a witness may set the published drive health. Letting every node
+  // write it meant the LAST node in the loop decided what the drive looked
+  // like, so an unwired channel reporting 0.15 mV made /diag print
+  // drive_output_ok:false on the same line as driven_vpp_mv:241.05.
+  driveLastVppMv    = vppMv;
+  driveObservedVpp  = true;
+  if (obs == DRIVE_OBS_CLEAR) { driveRejectStreak = 0; return; }
   ++driveRejectStreak;
   if (!driveShouldReattach(driveRejectStreak, DRIVE_STUCK_CYCLES,
                            driveLastReattachMs != 0,
@@ -10668,7 +10683,7 @@ void hardwareMeasurementTask(void* parameter) {
 
     // Watchdog: a long run of unresolvable readings is the signature of a
     // dead excitation, and the drive cannot notice that by itself.
-    driveObserveCycle(measuredR > 0.0f, measuredVpp);
+    driveObserveCycle(plantIdx, measuredR > 0.0f, measuredVpp);
 
     if (measuredR == -2.0f) {
       p.rawZ = -2.0f;
@@ -11792,8 +11807,14 @@ void setup() {
     // confused again. drive_output_ok is a floor test for "any output at
     // all" -- it cannot tell a weak drive from a low load, which is why the
     // measured millivolts are published beside it rather than hidden.
+    // drive_observed separates "no output" from "nobody could look".
+    // Before a channel is calibrated there is no witness, and reporting
+    // that absence as drive_output_ok:false is the same conflation that
+    // hid the 95-minute telemetry outage.
+    j += ",\"drive_observed\":"; j += driveObservedVpp ? "true" : "false";
     j += ",\"drive_output_ok\":";
-    j += (isfinite(driveLastVppMv) && driveLastVppMv >= DRIVE_MIN_OUTPUT_VPP_MV) ? "true" : "false";
+    j += (driveObservedVpp && isfinite(driveLastVppMv) &&
+          driveLastVppMv >= DRIVE_MIN_OUTPUT_VPP_MV) ? "true" : "false";
     j += ",\"drive_last_vpp_mv\":" + String(isfinite(driveLastVppMv) ? driveLastVppMv : 0.0f, 2);
     j += ",\"drive_reattachments\":" + String(driveReattachCount);
     j += ",\"drive_reject_streak\":" + String(driveRejectStreak);
