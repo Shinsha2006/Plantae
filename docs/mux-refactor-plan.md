@@ -50,10 +50,11 @@ Two ways to wire it, and the choice is not cosmetic.
 rises as VCC falls — at 3.3 V expect roughly **120-250 ohm**, varying channel
 to channel and with the signal level across the switch.
 
-- In the **drive** path, Ron adds directly to `Rs` (~25 kohm), so it lands in
-  the divider as a 0.5-1.0 % per-channel error. That is the same order as this
-  instrument's measured `sigma_r` of **0.608 %** — the switch would compete
-  with the noise floor.
+- In the **drive** path, Ron adds directly to Rref (`AFE_RREF_OHMS`, 10 kohm
+  1 % metal film), landing in the divider as a **1.2-2.5 %** per-channel error.
+  That is twice to four times this instrument's measured `sigma_r` of
+  **0.608 %** — the switch would dominate the noise floor, not merely compete
+  with it.
 - In the **sense** path almost no current flows: the AD620 input sits behind
   330 kohm bias resistors, so 250 ohm of Ron is a 0.076 % error. Ron modulation
   with signal level, the switch's ugliest behaviour, also stops mattering when
@@ -77,6 +78,58 @@ bitten by.
 Mitigation, and it costs nothing: gate the LEDC off between whole cycles rather
 than between channels. One settle per cycle instead of sixteen — still strictly
 better than today.
+
+## A channel is a PAIR, and that decides how many muxes
+
+The AD620 measures **differentially across the tissue**, not from a divider
+node to ground:
+
+```
+GPIO(sq) --[ Rref 10k 1% ]--+--[ C 10uF ]-- PROBE A --> AD620 IN+
+                            |                   |
+                            |                 [ Rx ]  tissue
+                            |                   |
+                         (sense)          PROBE B --> AD620 IN-
+```
+
+So switching a channel means switching a pair of wires, and one CD74HC4067 is
+a single-ended 16:1.
+
+This also exposes something larger. There is **no analog switching on the board
+at all today** — channels are distinguished only by which GPIO is energised,
+which is correct only while exactly one channel has a DUT connected. That is
+why nothing beyond node 1 has ever worked electrically, and it is not a wiring
+mistake: the architecture never had a way to isolate channels. The mux is what
+makes multi-channel real for the first time.
+
+Two cases:
+
+- **Shared return electrode** (plants in a common bed, or a common ground bar):
+  Probe B is common to every channel and wires straight to AD620 IN-. **One
+  mux** switches Probe A. This is what the pin map below assumes.
+- **Isolated pairs** (separate pots, no shared electrode): a **second
+  CD74HC4067** switches Probe B into AD620 IN-, ganged on the same S0-S3 and
+  EN so both switches move together. Needs another board.
+
+Decide this from the physical setup before wiring anything.
+
+### One coupling capacitor per channel
+
+Keep the 10 uF cap where it is today — between each channel's Rref and its own
+Probe A — rather than fitting one shared cap after the mux.
+
+Because every channel is driven continuously, a per-channel cap stays charged,
+so selecting a channel costs microseconds instead of the 650 ms
+`PRECISION_CHANNEL_SETTLE_MS`. One shared cap after the mux re-settles on every
+switch: 650 ms x 16 = **10.4 s per cycle floor**, which makes the cycle-time
+problem below considerably worse rather than better.
+
+### Power the mux from 3.3 V
+
+Ron drops sharply at 5 V and it is tempting. But 74HC inputs need
+Vih = 0.7 x VCC = 3.5 V, and the ESP32 drives 3.3 V logic — the address lines
+would sit below threshold. Run it at 3.3 V and accept the higher Ron; in the
+sense path it costs 0.076 % regardless.
 
 ## Pin map
 

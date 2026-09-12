@@ -67,15 +67,22 @@ in firmware.
 Each channel is a divider and needs **two** resistors in different positions:
 
 ```
-  drive GPIO ──[ Rref ≈ 25 kΩ ]──┬──[ load ]── AGND
-                                 │
-                                 └── Probe A   (the shared sense node)
+  drive GPIO ──[ Rref 10 kΩ 1% ]──[ C 10 µF ]──┬── Probe A ── AD620 IN+
+                                               │
+                                             [ load ]
+                                               │
+                                        Probe B ── AD620 IN-
 ```
 
 `Rref` sits **between the GPIO and Probe A** and is what carries excitation
-into the channel. The load sits **after** Probe A. Fitting the stored
-calibration to `V = K·R/(Rs+R)` gives `K = 698.3 mV` and `Rs ≈ 25,117 Ω`, RMS
-residual 2.41 mV — that `Rs` is GPIO 18's Rref, and GPIO 10 needs its own.
+into the channel. The load sits **after** Probe A. The firmware states the
+value: `AFE_RREF_OHMS` is **10 kΩ, 1 % metal film**.
+
+Do NOT take the value from the calibration fit. Fitting `V = K·R/(Rs+R)` to
+the stored curve gives `K = 698.3 mV` and `Rs ≈ 25,117 Ω`, and that `Rs` is an
+**effective** parameter absorbing the 330 kΩ bias loading, the AD620 gain and
+the LM358 stage — not a physical resistor. An earlier version of this document
+said to fit ~25 kΩ on the strength of that fit. That was wrong.
 
 Measured on GPIO 10 with a load fitted but no Rref: `driven_vpp_mv 0.4659`,
 `responds: false`, `noise_ratio_pct: 44.7`. The device's own verdict names the
@@ -116,7 +123,7 @@ also invalidates any run in progress — see the last section.
 
 ### When the parts are here
 
-1. Fit Rref (~25 kΩ) from GPIO 10 to Probe A, leaving GPIO 18 untouched, and
+1. Fit Rref (10 kΩ 1 %) from GPIO 10 to Probe A, leaving GPIO 18 untouched, and
    confirm `/diag?node=1` reads ~380-400 mV.
 2. Recapture calibration including the 100 kΩ point, so the span covers the
    plant.
