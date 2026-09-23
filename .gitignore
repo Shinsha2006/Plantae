@@ -14,3 +14,15 @@ _*.html
 # Python bytecode from running the analysis scripts
 __pycache__/
 *.pyc
+
+# KiCad scratch: session state, lock files, DRC dumps, router logs
+*.kicad_prl
+*.lck
+*.kicad_pcb-bak
+hardware/**/drc*.json
+hardware/**/route.log
+hardware/**/gerbers/
+hardware/**/*-gerbers.zip
+
+# KiCad's own local-history git repo, not ours
+hardware/**/.history/

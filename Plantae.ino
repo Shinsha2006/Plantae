@@ -29,7 +29,7 @@ char staPassword[65] = "";
 
 // Local setup access point. Keep this available while STA connects to the internet.
 const char* AP_SSID = "Plantae-Hub";
-const char* AP_PASSWORD = "12345678";
+const char* AP_PASSWORD = "plantaetest";
 
 // Supabase project URL is taken from the original sketch.
 // IMPORTANT: the key that was pasted into the original sketch was a placeholder,

@@ -1,0 +1,21 @@
+- [Plantae: spec vs implementation](plantae-spec-vs-implementation.md) — what the architecture doc claims vs what the code actually does; Cm and phase angle are stubs.
+- [Plantae: known defects](plantae-known-defects.md) — audit findings and fixes, with what's still open.
+- [Plantae: build toolchain](plantae-build-toolchain.md) — bundled arduino-cli path, FQBN, and the mandatory min_spiffs partition scheme.
+- [Plantae: disk & safe writes](plantae-disk-and-safe-writes.md) — the drive runs near-full; write atomically or you will truncate source.
+- [Plantae: cloud TLS & offline queue](plantae-cloud-tls-and-offline.md) — the root-CA bug that killed all sync, and how store-and-forward works.
+- [Plantae: LEDC drive bug](plantae-ledc-drive-bug.md) — the excitation square wave never existed; ledcAttach failed silently at 100 Hz/8-bit.
+- [Plantae: measurement physics](plantae-measurement-physics.md) - why readings jumped; lock-in, 30 Hz, and the measured window results.
+- [Plantae: cloud security & admin](plantae-cloud-security.md) - the cross-tenant RLS hole, the missing admin RPCs, and how the device path stays open.
+- [Plantae: drift correction](plantae-drift-correction.md) — why the 3% wander is instrument gain, not sap temperature, and how the reference channel cancels it.
+- [Plantae: membrane capacitance](plantae-membrane-capacitance.md) — the four stacked reasons cm was always null, and the two-resistor fixture step.
+- [Plantae: drift observer bug](plantae-drift-observer-bug.md) — how the gain corrector invented +16.3% from disturbed readings, and the gating that stops it.
+- [Plantae: dashboard fabrication](plantae-dashboard-fabrication.md) — the cloud UI keeps inventing measurements; every instance, and the scan that finds them.
+- [Plantae: fleet & diurnal](plantae-fleet-and-diurnal.md) — Tier 0: subtracting the weather every plant shares, and a day boundary that is actually a day.
+- [Plantae: ML novelty latch](plantae-ml-novelty-latch.md) - novelty ran to 117 sigma and froze learning; the collapsed-variance latch, and why the obvious culprit was innocent.
+- [Plantae: warm-up & window](plantae-warmup-and-window.md) - measured: 10 min warm-up dominates repeatability; the coherent window is within noise.
+- [Plantae: sine & current source](plantae-sine-and-current-source.md) - #5 sine excitation and #1 linear V=I*Z model; both built, both waiting on parts.
+- [Plantae: experiment design](plantae-experiment-design.md) - #12 on simulated data: how many plants, before/after vs between, and the 86% false-positive naive test.
+- [Plantae: silent telemetry stop](plantae-silent-telemetry-stop.md) — uploads stop dead on rejected readings while every status surface still says healthy.
+- [Plantae: instrument stability](plantae-instrument-stability.md) — measured from 8 days of real logs: sigma_r is 0.61 % not 1.72 %, and the instrument drifts 1.8 % an hour on a dead load.
+- [Plantae: AFE supply violation](plantae-afe-supply-violation.md) — the AD620 runs below its minimum supply with REF under its own output floor; every reading has been a clipped waveform.
+- [Plantae: PCB](plantae-pcb.md) — the AFE board is script-generated; regenerate before routing, and one mux dimension is still unverified.
