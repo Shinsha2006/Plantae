@@ -24,17 +24,41 @@ deployed on Vercel). Clone it when working on the site.
 
 ## Build and flash
 
-`arduino-cli` is not on PATH; use the one Arduino IDE ships:
+`arduino-cli` is not on PATH; use the one Arduino IDE ships. The project is built on two
+PCs, and the IDE folder is `Arduino IDE` on one and `arduino-ide` on the other, so find it
+rather than hard-coding a user path (PowerShell):
 
 ```
-"C:\Users\Alec\AppData\Local\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --fqbn "esp32:esp32:esp32s3:PartitionScheme=min_spiffs,FlashSize=16M,PSRAM=opi" --config-file "C:\Users\Alec\.arduinoIDE\arduino-cli.yaml" "G:\My Drive\PROJECTS\YFC\Plantae"
+$cli = (Get-ChildItem "$env:LOCALAPPDATA\Programs\*\resources\app\lib\backend\resources\arduino-cli.exe")[0].FullName
+& $cli compile --fqbn "esp32:esp32:esp32s3:PartitionScheme=min_spiffs,FlashSize=16M,PSRAM=opi" "G:\My Drive\PROJECTS\YFC\Plantae"
 ```
+
+Needs the `esp32:esp32` core and the `Adafruit ADS1X15` library (pulls in Adafruit BusIO).
+Verified on the second PC 28 Sep 2026: core 3.3.12, ADS1X15 2.6.2, 77 % flash / 23 % RAM.
 
 `PartitionScheme=min_spiffs` is **mandatory** — the sketch overflows the default app
 partition. `FlashSize=16M,PSRAM=opi` are **mandatory** — the board is an N16R8, and
 getting this wrong silently moves node pins onto PSRAM pins.
 
 Swap `compile` for `upload -p COM5` to flash. The board appears as a CH343 serial port.
+
+## Two PCs, one folder
+
+The work tree lives on Google Drive and both PCs open it at the same path. Git's object
+store is kept **off** Drive: the `.git` file here is a pointer to
+`C:/PlantaeRepo/Plantae.git`, which each PC has locally at that same path. Do not move
+it back under a user profile — the pointer is shared, so it must resolve on both PCs.
+
+GitHub (`Shinsha2006/Plantae`, private) is what keeps the two histories in step. Commit
+and push from whichever PC did the work. On the other PC, files already arrived through
+Drive, so only the history needs to catch up — `git pull` would try to rewrite files that
+are already there:
+
+```
+git fetch; git reset origin/main
+```
+
+The repo stores CRLF line endings. Keep `core.autocrlf=false` so Git leaves files alone.
 
 ## Bench console
 
