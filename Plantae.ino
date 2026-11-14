@@ -3609,6 +3609,18 @@ bool supabaseHttpBegin(HTTPClient& https, WiFiClientSecure& client, const char* 
 //
 // Bounded three ways: only called when the server actually replied, capped in
 // time, capped in length, and it yields between polls.
+// Will the server refuse this same request identically on every retry?
+//
+// A 4xx says the request itself is wrong -- a row that breaks a constraint, a
+// label the database does not know. 401/403 are credentials, 408/429 are
+// timing; an operator or a wait can cure those, so they are not counted.
+// Anything else in the 4xx range is permanent, and a queue that retries it
+// forever is a queue that has stopped.
+static inline bool httpRejectIsPermanent(int code) {
+  return code >= 400 && code < 500 &&
+         code != 401 && code != 403 && code != 408 && code != 429;
+}
+
 String supabaseErrorBody(HTTPClient& https) {
   String body;
   WiFiClient* stream = https.getStreamPtr();
@@ -4015,8 +4027,8 @@ void handleLogo() {
   server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
   if (LittleFS.exists("/logo.txt")) {
     File f = LittleFS.open("/logo.txt", "r");
-    server.streamFile(f, "text/plain");
-    f.close();
+    if (f) { server.streamFile(f, "text/plain"); f.close(); }
+    else   { server.send(503, "text/plain", "logo unreadable"); }
   } else if (strlen_P(USER_BASE64_LOGO) > 15) {
     server.send_P(200, "text/plain", USER_BASE64_LOGO);
   } else {
@@ -4056,16 +4068,28 @@ void handleSelfTest() {
   server.send(200, "application/json", j);
 }
 
+#define LOGO_MAX_BYTES 24576u
+
 void handleSaveLogo() {
   sendLocalApiHeaders();
-  if (server.hasArg("plain")) {
-    String body = server.arg("plain");
-    File f = LittleFS.open("/logo.txt", FILE_WRITE);
-    if (f) { f.print(body); f.close(); }
-    server.send(200, "text/plain", "OK");
-  } else {
+  if (!server.hasArg("plain")) {
     server.send(400, "text/plain", "Error");
+    return;
   }
+  // Unauthenticated, and it writes to the same 128 kB filesystem the offline
+  // journal lives on: an oversized body here costs stored readings. The same
+  // hole was closed on /save_nodes and left open on this one.
+  const String body = server.arg("plain");
+  if (body.length() == 0 || body.length() > LOGO_MAX_BYTES ||
+      !body.startsWith("data:image/")) {
+    server.send(413, "text/plain", "logo must be a data:image/ URI of at most 24 kB");
+    return;
+  }
+  File f = LittleFS.open("/logo.txt", FILE_WRITE);
+  const bool ok = f && (f.print(body) == body.length());
+  if (f) f.close();
+  if (!ok) LittleFS.remove("/logo.txt");   // never leave half a logo behind
+  server.send(ok ? 200 : 507, "text/plain", ok ? "OK" : "could not store the logo");
 }
 
 // -------------------------------------------------------------
@@ -4191,7 +4215,7 @@ void handleGetNodes() {
     String json = "[";
     for (int i = 0; i < numActivePlants; i++) {
       if (i > 0) json += ",";
-      json += "{\"id\":" + String(i) + ",\"gpio\":" + String(plants[i].gpio) + ",\"name\":\"" + String(plants[i].name) + "\",\"variety\":\"" + String(plants[i].variety) + "\",\"min\":" + String(plants[i].minZ) + ",\"avg\":" + String((plants[i].minZ + plants[i].maxZ)/2.0) + ",\"max\":" + String(plants[i].maxZ) + "}";
+      json += "{\"id\":" + String(i) + ",\"gpio\":" + String(plants[i].gpio) + ",\"name\":\"" + jsonEscape(String(plants[i].name)) + "\",\"variety\":\"" + jsonEscape(String(plants[i].variety)) + "\",\"min\":" + String(plants[i].minZ) + ",\"avg\":" + String((plants[i].minZ + plants[i].maxZ)/2.0) + ",\"max\":" + String(plants[i].maxZ) + "}";
     }
     json += "]";
     server.send(200, "application/json", json);
@@ -4444,6 +4468,7 @@ void handleSaveSettings() {
 // rebuild the firmware. They are now settable at runtime and persisted, with
 // the same bounds the code relies on enforced here rather than assumed.
 #define OBS_QUEUE_MAX 12
+#define OBS_REJECT_LIMIT 20
 
 struct PendingObservation {
   char     label[24];
@@ -4457,6 +4482,7 @@ struct PendingObservation {
   // it would only have happened once the layer profile and tissue R/C were
   // actually populated, so it would have looked like an intermittent fault.
   char     features[640]; // JSON object, built at the moment of labelling
+  uint8_t  rejects;       // times the server refused this one outright
   bool     used;
 };
 PendingObservation obsQueue[OBS_QUEUE_MAX] = {};
@@ -4564,7 +4590,17 @@ static bool uploadOneObservation() {
   if (!ok) lastCloudError = "observation HTTP " + String(code) + ": " + supabaseErrorBody(https);
   https.end();
 
-  if (ok) o.used = false;   // only drop it once the server has it
+  if (ok) {
+    o.used = false;         // only drop it once the server has it
+  } else if (httpRejectIsPermanent(code) && ++o.rejects >= OBS_REJECT_LIMIT) {
+    // The upload always takes the first used slot, so one label the server
+    // will never accept held every later label behind it. Let it go, and
+    // say so where the portal shows it.
+    lastCloudError = "observation '" + String(o.label) + "' refused " +
+                     String(OBS_REJECT_LIMIT) + " times (HTTP " + String(code) +
+                     ") and discarded";
+    o.used = false;
+  }
   return ok;
 }
 
@@ -4596,6 +4632,7 @@ void handleObserve() {
 
   int severity = server.hasArg("severity") ? server.arg("severity").toInt() : -1;
   if (severity > 3) severity = 3;
+  if (severity < -1) severity = -1;   // -1 is "not stated"; nothing lower exists
   String note = server.hasArg("note") ? server.arg("note") : "";
   if (note.length() > 60) note = note.substring(0, 60);
 
@@ -5152,18 +5189,24 @@ void handleClearPrecisionCal() {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid node\"}");
     return;
   }
-  if (nvsLock()) {
-    prefs.begin("prcal", false);
-    prefs.putUInt("version", precisionCalibrationVersion);
-    for (uint8_t i = 0; i < PRECISION_POINTS; i++) {
-      char key[8];
-      snprintf(key, sizeof(key), "n%u_%u", node, i);
-      prefs.remove(key);
-      precisionVppMv[node][i] = 0.0f;
-    }
-    prefs.end();
-    nvsUnlock();
+  // Without the lock nothing is erased, and answering "ok" would leave the
+  // operator believing a curve is gone that comes straight back on reboot.
+  if (!nvsLock()) {
+    sendLocalApiHeaders();
+    server.send(503, "application/json",
+      "{\"ok\":false,\"error\":\"storage busy; nothing was cleared, try again\"}");
+    return;
   }
+  prefs.begin("prcal", false);
+  prefs.putUInt("version", precisionCalibrationVersion);
+  for (uint8_t i = 0; i < PRECISION_POINTS; i++) {
+    char key[8];
+    snprintf(key, sizeof(key), "n%u_%u", node, i);
+    prefs.remove(key);
+    precisionVppMv[node][i] = 0.0f;
+  }
+  prefs.end();
+  nvsUnlock();
   precisionFilteredZ[node] = 0.0f;
   precisionLastVpp[node] = 0.0f;
   precisionNoiseMv[node] = 0.0f;
@@ -5193,7 +5236,6 @@ void handleDownloadFlashLog() {
     ? LittleFS.open("/plantae_log.csv", "r")
     : File();
   if (f) {
-    server.sendHeader("Content-Type", "text/csv");
     server.sendHeader("Content-Disposition", "attachment; filename=plantae_farm_log.csv");
     server.streamFile(f, "text/csv");
     f.close();
@@ -9389,6 +9431,13 @@ bool journalAppend(uint8_t nodeIdx) {
   return okWrite;
 }
 
+// Which batch the server is currently refusing, how often, and since when.
+#define JOURNAL_REJECT_MIN_TRIES   20
+#define JOURNAL_REJECT_GIVE_UP_MS  3600000UL
+static uint32_t journalRejectOffset  = 0xFFFFFFFFUL;
+static uint16_t journalRejectCount   = 0;
+static uint32_t journalRejectSinceMs = 0;
+
 // Upload the oldest un-sent batch. Returns true when the watermark advanced.
 bool journalUploadBatch() {
   if (WiFi.status() != WL_CONNECTED || !supabaseConfigured()) return false;
@@ -9512,7 +9561,44 @@ bool journalUploadBatch() {
   }
   https.end();
 
-  if (!ok) return false;   // watermark stays put -> this batch is retried
+  if (!ok) {
+    // The watermark stays put, so this batch is retried -- which is right for
+    // a dropped link and wrong for a batch the server will never accept. On
+    // 10 Sep 2026 one widened CHECK constraint was all that stood between the
+    // device and a backlog stuck behind 32 rows for good; a person noticed.
+    // An unattended unit has nobody to notice, and everything recorded after
+    // the bad batch waits behind it until the journal fills and new readings
+    // are dropped instead.
+    //
+    // So a batch refused outright, repeatedly, for a full hour is stepped
+    // over and counted as lost. An hour and 20 refusals, not a handful: a
+    // migration in progress can return 400 for a minute, and that must not
+    // cost data.
+    if (httpRejectIsPermanent(code)) {
+      if (journalRejectOffset != startOffset) {
+        journalRejectOffset  = startOffset;
+        journalRejectCount   = 0;
+        journalRejectSinceMs = millis();
+      }
+      if (journalRejectCount < 0xFFFF) ++journalRejectCount;
+      if (journalRejectCount >= JOURNAL_REJECT_MIN_TRIES &&
+          (millis() - journalRejectSinceMs) >= JOURNAL_REJECT_GIVE_UP_MS) {
+        journalDropped   += jEmitted;
+        journalSentOffset = startOffset + consumed;
+        journalSaveOffset();
+        journalRejectOffset = 0xFFFFFFFFUL;
+        journalRejectCount  = 0;
+        lastCloudError = "backfill: skipped " + String(jEmitted) +
+                         " stored rows the server refused for an hour (HTTP " +
+                         String(code) + ")";
+        journalRotateIfDrained();
+        return true;
+      }
+    }
+    return false;
+  }
+  journalRejectOffset = 0xFFFFFFFFUL;
+  journalRejectCount  = 0;
 
   journalSentOffset = startOffset + consumed;
   journalSaveOffset();
@@ -10196,7 +10282,21 @@ bool executeCloudCommand(const String& command, const String& payload, String& r
       precisionVppMv[n][i] = 0.0f;
       savePrecisionCalibrationPoint((uint8_t)n, i, 0.0f);
     }
+    // The same omission the web handler had and lost on 5 Sep 2026: with the
+    // anchors gone but the fitted model still live, the device goes on quoting
+    // resistances from a curve that has just been deleted. Refit against the
+    // empty set, which resets the model, exactly as /clear_precision_cal does.
+    precisionFilteredZ[n] = 0.0f;
+    precisionLastVpp[n]   = 0.0f;
+    precisionNoiseMv[n]   = 0.0f;
+    precisionQuality[n]   = 0.0f;
+    precisionAuditCurve((uint8_t)n);
+    precisionFitModel((uint8_t)n);
+    precisionUpdateCalibrationCount((uint8_t)n);
     precisionResetRHistory((uint8_t)n);
+    precisionLastMatchedOhms[n]   = 0.0f;
+    precisionLastMatchErrorPct[n] = NAN;
+    precisionResolveMethod[n]     = "reject";
     resetElectrodeTracking((uint8_t)n);
     result = "calibration cleared for node " + String(n);
     return true;
