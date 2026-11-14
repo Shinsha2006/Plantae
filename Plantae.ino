@@ -3412,10 +3412,9 @@ bool hwAcquire(uint32_t waitMs) {
 // all: the web handlers below now wait 3 s, comfortably under it, and return
 // a clean "busy, try again" instead.
 //
-// Still latent: the serial-console handlers wait 15-60 s on this same mutex
-// and would trip the TWDT the same way. They are unreachable in practice --
-// this board's application UART is not wired to the USB port -- so they are
-// left alone rather than widened into this change.
+// The serial-console handlers still wait 15-60 s on this same mutex. They are
+// reachable: the bench console on the CH343 port was used throughout 28-30 Sep
+// 2026, and a full 15 s wait there returned "hardware busy" without a reset.
 
 void hwRelease() {
   hwWaiterAdd(-1);
@@ -7417,6 +7416,29 @@ static bool fixtureAddPoint(uint8_t node, float ohms,
   return true;
 }
 
+// Would this reference contradict one already stored?
+//
+// A divider's Vpp rises with resistance. On 30 Sep 2026 a 33 k read BELOW a
+// 10 k on a miswired bench, and nothing here objected: fixtureZ() skips a
+// segment that is out of order, so the table would have stored it and quietly
+// lost range. One of the two captures is wrong, and the firmware cannot know
+// which, so the new one is refused and the operator decides.
+//
+// Judged at the first sweep frequency only. It repeats to about 1 %, where
+// the higher ones scatter by several percent and would reject good captures.
+// Returns the stored resistance it conflicts with, or 0 when consistent.
+static float fixtureOrderConflict(uint8_t node, float ohms, const float* vpp) {
+  if (node >= MAX_PLANTS) return 0.0f;
+  for (uint8_t j = 0; j < fixPtCount[node]; ++j) {
+    const float r = fixPtOhms[node][j];
+    if (fabsf(r - ohms) <= 0.01f * max(ohms, r)) continue;   // being replaced
+    const float v = fixPtVpp[node][j][0];
+    if (!(v > 0.01f)) continue;
+    if ((r < ohms) != (v < vpp[0])) return r;
+  }
+  return 0.0f;
+}
+
 // Convert a measured Vpp to impedance at one sweep frequency.
 // Returns -1 when the reading falls outside the captured span, or when the
 // bracketing points are not usable.
@@ -7910,6 +7932,15 @@ void handleFixtureCapture() {
 
   float vv[SWEEP_FREQ_COUNT], pp[SWEEP_FREQ_COUNT];
   for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { vv[i] = sw[i].vppMv; pp[i] = sw[i].phaseDeg; }
+  const float clash = fixtureOrderConflict((uint8_t)node, ohms, vv);
+  if (clash > 0.0f) {
+    String e = "{\"ok\":false,\"error\":\"not stored: this reads " + String(vv[0], 1) +
+               " mV, on the wrong side of the stored " + String(clash, 0) +
+               " ohm reference -- a larger resistor must read higher. Check the resistor and"
+               " the wiring, or clear the references if the stored one is the bad capture\"}";
+    server.send(422, "application/json", e);
+    return;
+  }
   if (!fixtureAddPoint((uint8_t)node, ohms, vv, pp)) {
     server.send(500, "application/json",
       "{\"ok\":false,\"error\":\"could not store the reference\"}");
@@ -11155,6 +11186,32 @@ static void consolePrintSweep(const SweepPoint* sw, uint8_t n) {
   }
 }
 
+// What 'fix' has stored. 'curve' used to print only the precision table, so a
+// fixture holding four references read as "(nothing captured yet)".
+static void consolePrintFixture() {
+  Serial.println(F("\nfixture references ('fix'), node 0"));
+  const uint8_t n = fixPtCount[0];
+  if (!n) { Serial.println(F("  (none stored)")); return; }
+  Serial.print(F("  reference     "));
+  for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i)
+    Serial.printf("  %5lu Hz", (unsigned long)SWEEP_FREQS_HZ[i]);
+  Serial.println(F("   order"));
+  for (uint8_t j = 0; j < n; ++j) {
+    Serial.printf("  %-14s", ohmLabel(fixPtOhms[0][j]).c_str());
+    for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i)
+      Serial.printf("  %8.2f", fixPtVpp[0][j][i]);
+    const bool ok = (j == 0) || (fixPtVpp[0][j][0] > fixPtVpp[0][j-1][0]);
+    Serial.println(ok ? F("   ok") : F("   NOT ABOVE THE ONE BEFORE"));
+  }
+  if (n < 2) Serial.println(F("  at least two are needed before readings convert to ohms"));
+}
+
+// The acquisition task did not hand the hardware over inside the wait.
+static void consoleBusy() {
+  Serial.println(F("hardware busy -- the measurement task did not release it in time."));
+  Serial.println(F("Nothing was measured or stored. Send the command again in a few seconds."));
+}
+
 static void consoleExec(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
@@ -11169,15 +11226,15 @@ static void consoleExec(String cmd) {
     Serial.println(F("\nPlantae bench console"));
     Serial.println(F("  rep [n] [hz]  repeat a measurement and report the spread"));
     Serial.println(F("  sweep         measure every excitation frequency"));
-    Serial.println(F("  fix <ohms>    first instrument reference (a known resistor)"));
-    Serial.println(F("  fix2 <ohms>   second reference -- measures Rs instead of assuming it"));
+    Serial.println(F("  fix <ohms>    store a known resistor as a reference; repeat for each one"));
+    Serial.println(F("                (takes over a minute, and needs two before ohms resolve)"));
     Serial.println(F("  rc            sweep, then extract tissue R and C"));
-    Serial.println(F("  fixclr        forget the stored instrument response"));
+    Serial.println(F("  fixclr        forget every stored reference"));
     Serial.println(F("  ml            feature table, novelty score and diagnosis"));
     Serial.println(F("  acc           integration window vs repeatability"));
     Serial.println(F("  win <ms>      set the integration window"));
     Serial.println(F("  raw [hz]      full detail behind one measurement"));
-    Serial.println(F("  curve         stored calibration and which points are usable"));
+    Serial.println(F("  curve         stored references and calibration, and which are usable"));
     Serial.println(F("  layers        outer/middle/inner tissue profile"));
     return;
   }
@@ -11203,7 +11260,7 @@ static void consoleExec(String cmd) {
     n  = constrain(n, 2, 40);
     if (hz == 0) hz = cfgDriveHz;
 
-    if (!hwAcquire(15000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(15000)) { consoleBusy(); return; }
     precisionCalibrationInProgress = true;
 
     Serial.printf("\nrepeatability: %d runs at %lu Hz\n", n, (unsigned long)hz);
@@ -11242,7 +11299,7 @@ static void consoleExec(String cmd) {
   }
 
   if (verb == "sweep" || verb == "rc") {
-    if (!hwAcquire(20000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(20000)) { consoleBusy(); return; }
     precisionCalibrationInProgress = true;
     SweepPoint sw[SWEEP_FREQ_COUNT];
     hwMarkChannelDisturbed(0);   /* recovery after this sweep is not publishable */
@@ -11284,7 +11341,7 @@ static void consoleExec(String cmd) {
       Serial.println(F("otherwise |Z| cannot be separated from the fixture's own rolloff"));
       return;
     }
-    if (!hwAcquire(25000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(25000)) { consoleBusy(); return; }
     precisionCalibrationInProgress = true;
     SweepPoint sw[SWEEP_FREQ_COUNT];
     hwMarkChannelDisturbed(0);   /* recovery after this sweep is not publishable */
@@ -11325,6 +11382,7 @@ static void consoleExec(String cmd) {
   }
 
   if (verb == "curve") {
+    consolePrintFixture();
     precisionAuditCurve(0);
     Serial.println();
     Serial.println(F("stored calibration, node 0"));
@@ -11367,7 +11425,7 @@ static void consoleExec(String cmd) {
     uint32_t hz = rest.length() ? (uint32_t)rest.toInt() : cfgDriveHz;
     if (hz == 0) hz = cfgDriveHz;
 
-    if (!hwAcquire(15000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(15000)) { consoleBusy(); return; }
     precisionCalibrationInProgress = true;
     PreciseWindow _pw;
 
@@ -11431,7 +11489,7 @@ static void consoleExec(String cmd) {
     const int reps = 8;
     const uint32_t saved = cohWindowMs;
 
-    if (!hwAcquire(60000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(60000)) { consoleBusy(); return; }
     precisionCalibrationInProgress = true;
 
     Serial.println();
@@ -11538,7 +11596,12 @@ static void consoleExec(String cmd) {
     if (fixPtCount[0] >= FIXTURE_MAX_POINTS) {
       Serial.println(F("fixture table full -- run 'fixclr' first")); return;
     }
-    if (!hwAcquire(25000)) { Serial.println(F("hardware busy")); return; }
+    if (!hwAcquire(25000)) { consoleBusy(); return; }
+    // Said before the sweep, not after: the silence reads as a hang, and a
+    // second 'fix' sent into it used to run as soon as the first finished.
+    Serial.printf("measuring %.0f ohm at %u frequencies -- over a minute, do not send it again\n",
+                  (double)ohms, (unsigned)SWEEP_FREQ_COUNT);
+    Serial.flush();
     precisionCalibrationInProgress = true;
     SweepPoint sw[SWEEP_FREQ_COUNT];
     hwMarkChannelDisturbed(0);   /* recovery after this sweep is not publishable */
@@ -11547,6 +11610,9 @@ static void consoleExec(String cmd) {
     lastDrivenChannel = 0xFF;
     driftMarkDisturbed();
     hwRelease();
+    // Anything typed during the sweep was typed at an instrument that looked
+    // stuck. Drop it rather than act on it.
+    while (Serial.available()) (void)Serial.read();
 
     if (got < SWEEP_FREQ_COUNT) {
       Serial.printf("only %u of %u frequencies measured; reference NOT stored\n",
@@ -11555,7 +11621,18 @@ static void consoleExec(String cmd) {
     }
     float vv[SWEEP_FREQ_COUNT], pp[SWEEP_FREQ_COUNT];
     for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { vv[i] = sw[i].vppMv; pp[i] = sw[i].phaseDeg; }
-    fixtureAddPoint(0, ohms, vv, pp);
+    const float clash = fixtureOrderConflict(0, ohms, vv);
+    if (clash > 0.0f) {
+      Serial.printf("NOT stored. %.0f ohm read %.2f mV, on the wrong side of the stored %.0f ohm\n",
+                    (double)ohms, (double)vv[0], (double)clash);
+      Serial.println(F("reference: a larger resistor must read higher. Check the resistor value"));
+      Serial.println(F("and the wiring. If the stored one is the bad capture, run 'fixclr'."));
+      consolePrintFixture();
+      return;
+    }
+    if (!fixtureAddPoint(0, ohms, vv, pp)) {
+      Serial.println(F("could not store the reference")); return;
+    }
     saveFixture(0);
 
     Serial.printf("stored %.0f ohm. fixture now holds %u reference(s)", (double)ohms,
