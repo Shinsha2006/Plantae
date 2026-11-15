@@ -1,5 +1,6 @@
 #include <WiFi.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Wire.h>
@@ -160,6 +161,13 @@ String lastWiFiScanError = "";
 unsigned long lastWiFiScanAt = 0;
 
 WebServer server(80);
+
+// Captive portal. Every name a phone or laptop looks up on the Plantae-Hub
+// network resolves to this device, so the connectivity probe each operating
+// system sends on joining lands here and is redirected to the local
+// dashboard. The OS then opens that page by itself.
+DNSServer captiveDns;
+bool captiveDnsUp = false;
 Preferences prefs;
 
 String jsonEscape(const String& input);
@@ -4014,6 +4022,23 @@ void handleCloudPull() {
 // -------------------------------------------------------------
 // Route Handlers & Backends
 // -------------------------------------------------------------
+// Anything that is not one of our own routes. A request that came in through
+// the access point for some other host is an OS connectivity probe (or the
+// user typing any address): send it to the dashboard. Requests addressed to
+// this device, on either interface, are simply unknown paths.
+void handleCaptiveOrNotFound() {
+  const IPAddress apIp = WiFi.softAPIP();
+  const String apHost = apIp.toString();
+  const bool viaAp = (server.client().localIP() == apIp);
+  if (viaAp && server.hostHeader() != apHost) {
+    server.sendHeader("Location", "http://" + apHost + "/", true);
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(302, "text/plain", "");
+    return;
+  }
+  server.send(404, "text/plain", "Not found");
+}
+
 void handleRoot() {
   sendLocalApiHeaders();
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
@@ -11336,6 +11361,59 @@ static void consoleExec(String cmd) {
     Serial.println(F("  raw [hz]      full detail behind one measurement"));
     Serial.println(F("  curve         stored references and calibration, and which are usable"));
     Serial.println(F("  layers        outer/middle/inner tissue profile"));
+    Serial.println(F("  status        is the ADC answering, and the DC level on each input"));
+    return;
+  }
+
+  // "0.0000 mV, sigma 0" from rep looks like a measurement and is not one: it
+  // is what an ADC that never answered produces, and nothing on this console
+  // could tell that apart from a dead signal path. This asks the two questions
+  // that separate them -- is the converter on the bus, and what DC level is on
+  // each of its inputs.
+  if (verb == "status") {
+    if (!hwAcquire(15000)) { consoleBusy(); return; }
+    const bool heldI2c = (!i2cMutex || xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(500)) == pdTRUE);
+    if (!heldI2c) { hwRelease(); consoleBusy(); return; }
+
+    Wire.beginTransmission(0x48);
+    const uint8_t ack = Wire.endTransmission();
+    Serial.printf("\nADS1115 at 0x48 (SDA %d, SCL %d): %s\n", I2C_SDA_PIN, I2C_SCL_PIN,
+                  ack == 0 ? "answering" : "NOT ANSWERING");
+    Serial.printf("found at boot: %s\n", adsConnected ? "yes" : "NO -- measurements are skipped until it is, reset after fixing");
+
+    if (ack == 0) {
+      ads.setGain(GAIN_ONE);                       // +/-4.096 V full scale
+      static const char* const what[4] = {
+        "AD620 output, expect about 2.5 V",
+        "mid-rail reference, expect about 2.5 V",
+        "soil probe",
+        "temperature divider" };
+      for (uint8_t ch = 0; ch < 4; ++ch) {
+        (void)ads.readADC_SingleEnded(ch);         // first one after a mux change is stale
+        int16_t mn = 32767, mx = -32768; int32_t sum = 0;
+        for (uint8_t i = 0; i < 16; ++i) {
+          const int16_t v = ads.readADC_SingleEnded(ch);
+          sum += v; if (v < mn) mn = v; if (v > mx) mx = v;
+        }
+        Serial.printf("  A%u  %7.4f V   swing %6.1f mV   (%s)\n", ch,
+                      (sum / 16.0f) * 0.000125f, (mx - mn) * 0.125f, what[ch]);
+      }
+    } else {
+      Serial.println(F("  check the ADS1115's VDD, GND, SDA and SCL wires, and ADDR to GND"));
+    }
+
+    // Which pin the excitation leaves on is configuration, not a constant: a
+    // node saved from the portal can move it. A wire on the documented pin is
+    // on the wrong pin if this says otherwise.
+    Serial.printf("drive: GPIO %u (node %u of %u), %s wave, generator %s (sine code %u)\n",
+                  (unsigned)plants[activePlantIndex].gpio, (unsigned)activePlantIndex + 1,
+                  (unsigned)numActivePlants, cfgWaveSine ? "sine" : "square",
+                  driveAttachOk ? "started" : "DID NOT START", (unsigned)sineFail);
+
+    if (i2cMutex) xSemaphoreGive(i2cMutex);
+    lastDrivenChannel = 0xFF;
+    driftMarkDisturbed();
+    hwRelease();
     return;
   }
 
@@ -11778,6 +11856,10 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
 
+  captiveDns.setErrorReplyCode(DNSReplyCode::NoError);
+  captiveDns.setTTL(30);
+  captiveDnsUp = captiveDns.start(53, "*", WiFi.softAPIP());
+
   initializeDeviceIdentity();
 
   if (!LittleFS.begin(false)) {
@@ -12045,6 +12127,7 @@ void setup() {
     j += "}";
     server.send(200, "application/json", j);
   });
+  server.onNotFound(handleCaptiveOrNotFound);
   server.begin();
 
 
@@ -12090,6 +12173,7 @@ void setup() {
 }
 
 void loop() {
+  if (captiveDnsUp) captiveDns.processNextRequest();
   server.handleClient();
   ArduinoOTA.handle();
   serviceSerialConsole();
