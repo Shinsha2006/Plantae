@@ -204,6 +204,7 @@ static bool plantGpioIsSafe(uint8_t gpio);
 float measurePrecisionVpp(uint8_t plantIdx, float& noiseMv, float& qualityPct);
 static float measureOffsetBaseline(uint8_t plantIdx);
 float resistanceFromPrecisionVpp(uint8_t plantIdx, float vppMv);
+bool  fixtureLiveSpan(uint8_t node, float& vLo, float& vHi, float& rMin, float& rMax);
 void precisionFitModel(uint8_t plantIdx);
 static float precisionModelPredictR(uint8_t plantIdx, float vppMv);
 static bool precisionModelUsable(uint8_t plantIdx);
@@ -1525,6 +1526,12 @@ header{position:sticky;top:0;z-index:100;padding:12px 0 4px;
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .warmbar{display:flex;flex-direction:column;gap:3px;margin:12px 0 0;padding:11px 16px;border:1px solid #fcd34d;background:#fffbeb;border-radius:14px;color:#78350f;font-size:.78rem;line-height:1.45}
 .warmbar b{font-weight:800}
+.warmact{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px}
+.warmact .btn{padding:7px 14px;font-size:.78rem}
+#warmNow{font-weight:700}
+.trend{display:block;width:100%;height:210px}
+.fx{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.84rem;line-height:1.5;padding:10px 12px;margin:6px 0 4px;border:1px solid var(--line,#e2e8f0);border-radius:10px;overflow-x:auto;white-space:nowrap}
+.fxnow{font-size:.78rem;color:var(--ink3);margin-bottom:12px}
 .teleBar{border-color:#fca5a5;background:#fef2f2;color:#7f1d1d}
 .mk{width:36px;height:36px;display:grid;place-items:center;flex:none}
 .mk svg{width:36px;height:36px;display:block}
@@ -1705,6 +1712,7 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
 <div class="wrap"><div id="warmBar" class="warmbar" hidden>
   <b>Instrument warming up</b>
   <span>Readings are live but noisier than normal for another <b id="warmLeft">&mdash;</b>. Measured: scatter is 37&ndash;40 % worse in the first ten minutes after power-up. Let it settle before calibrating or recording a result.</span>
+  <div class="warmact"><button class="btn" onclick="measureNow()">Measure now</button><span id="warmNow"></span></div>
 </div></div>
 
 <header><div class="wrap"><div class="hd">
@@ -1744,6 +1752,10 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
         Token hidden. Join the <b>Plantae-Hub</b> Wi-Fi access point and open
         <b>http://192.168.4.1</b> to reveal it. It is only shown on the device's own network.
       </div>
+      <div class="row" style="margin-top:12px">
+        <div class="f"><button class="btn p" onclick="copyBoth(this)">Copy both codes</button></div>
+      </div>
+      <p class="note" style="margin-top:8px">One tap copies both. Paste once into the Device UUID box on the web dashboard and it fills in both fields.</p>
       <p class="note">Keep the token private &mdash; anyone holding it can write readings into your account.</p>
     </div>
   </section>
@@ -1752,6 +1764,25 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
   <section class="view" id="v-live">
     <h2>Live readings</h2>
     <div id="nodes"></div>
+
+    <div class="card">
+      <div class="eyebrow">Readings over time</div>
+      <canvas class="trend" id="trend"></canvas>
+      <p class="note" id="trendNote" style="margin-top:8px">Waiting for the first valid reading.</p>
+    </div>
+
+    <div class="card">
+      <div class="eyebrow">How the number is calculated</div>
+      <p class="note" style="margin-bottom:6px"><b>1. Signal to resistance.</b> The device measures a signal size V. It finds the two calibration resistors R<sub>a</sub> and R<sub>b</sub> whose signals V<sub>a</sub> and V<sub>b</sub> sit either side of V, and reads the resistance off the straight line between them:</p>
+      <div class="fx">1/R = 1/R<sub>b</sub> + (1/R<sub>a</sub> &minus; 1/R<sub>b</sub>) &times; (1/V &minus; 1/V<sub>b</sub>) / (1/V<sub>a</sub> &minus; 1/V<sub>b</sub>)</div>
+      <div class="fxnow" id="fx1">&mdash;</div>
+      <p class="note" style="margin-bottom:6px"><b>2. Temperature correction.</b> Resistance is restated at 25 &deg;C, using the measured temperature T and a coefficient k per degree:</p>
+      <div class="fx">R<sub>25</sub> = R &times; (1 + k &times; (T &minus; 25))</div>
+      <div class="fxnow" id="fx2">&mdash;</div>
+      <p class="note" style="margin-bottom:6px"><b>3. Change from this plant&rsquo;s own baseline.</b> The baseline R<sub>base</sub> is the plant&rsquo;s own slow average, learned on the device:</p>
+      <div class="fx">change % = (R &minus; R<sub>base</sub>) / R<sub>base</sub> &times; 100</div>
+      <div class="fxnow" id="fx3">&mdash;</div>
+    </div>
 
     <div class="card">
       <div class="eyebrow">Fleet &amp; rhythm</div>
@@ -2394,6 +2425,7 @@ function go(v){
  $('v-'+v).classList.add('on');
  var b=document.querySelectorAll('nav button');for(var j=0;j<b.length;j++)b[j].classList.toggle('on',b[j].dataset.v===v);
  if(v==='cal'){loadCal();loadFixture();} if(v==='sys')loadSys(); if(v==='wifi')loadSettings(); if(v==='crops')renderCrops();
+ if(v==='live')setTimeout(drawTrend,60);
 }
 function copy(id,btn){
  var t=$(id).textContent.trim();
@@ -2402,6 +2434,15 @@ function copy(id,btn){
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,fallback)}else fallback();
  function fallback(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();
   try{document.execCommand('copy');done()}catch(e){toast('Copy failed — select it manually.')}document.body.removeChild(a)}
+}
+function copyBoth(btn){
+ var u=$('uuid').textContent.trim(), k=$('tok').textContent.trim();
+ if(k.indexOf('…')>=0||u.indexOf('PLT-')!==0){toast('Token is hidden on this network. Join the Plantae-Hub Wi-Fi first.');return}
+ var t=u+' '+k;
+ function done(){var o=btn.textContent;btn.textContent='Copied both';setTimeout(function(){btn.textContent=o},1600)}
+ function fallback(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();
+  try{document.execCommand('copy');done()}catch(e){toast('Copy failed — copy each code separately.')}document.body.removeChild(a)}
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,fallback)}else fallback();
 }
 /* err() is handed the SERVER's own explanation when there is one. Every
    failure used to collapse into one canned "engine was busy" line, which sent
@@ -2466,6 +2507,110 @@ function buildLiveCards(nodes){
   if(liveHist[i]===undefined) liveHist[i]=[];
   if(liveDisp[i]===undefined) liveDisp[i]=null;
  }
+}
+
+/* ---- readings chart --------------------------------------------------
+   Valid readings from the first node, kept in this page only, since it
+   was opened. Nothing is drawn across a refused reading: the pen lifts. */
+var trendPts=[], trendSeq=null, trendBase=null, TREND_MAX=900;
+function trendPush(n){
+ if(trendSeq===n.sequence) return;
+ trendSeq=n.sequence;
+ trendPts.push({t:Date.now(), z:(n.z>0)?+n.z:null});
+ if(trendPts.length>TREND_MAX) trendPts.shift();
+ trendBase=(n.baseline_ohm!=null&&+n.baseline_ohm>0)?+n.baseline_ohm:null;
+ drawTrend();
+}
+function drawTrend(){
+ var c=$('trend'); if(!c) return;
+ var w=c.clientWidth, h=c.clientHeight; if(!w||!h) return;
+ if(c.width!==w*2||c.height!==h*2){ c.width=w*2; c.height=h*2; }
+ var g=c.getContext('2d'); g.setTransform(2,0,0,2,0,0); g.clearRect(0,0,w,h);
+ var cs=getComputedStyle(document.documentElement);
+ var acc=cs.getPropertyValue('--accent').trim()||'#059669';
+ var ink=cs.getPropertyValue('--ink3').trim()||'#64748b';
+ var ok=trendPts.filter(function(q){return q.z!==null});
+ var note=$('trendNote');
+ if(!ok.length){ if(note) note.textContent='Waiting for the first valid reading.'; return; }
+ var L=58,R=10,T=10,B=22, pw=w-L-R, ph=h-T-B;
+ var lo=Infinity, hi=-Infinity;
+ ok.forEach(function(q){ if(q.z<lo)lo=q.z; if(q.z>hi)hi=q.z; });
+ if(trendBase!==null){ lo=Math.min(lo,trendBase); hi=Math.max(hi,trendBase); }
+ var pad=Math.max((hi-lo)*0.15, hi*0.004); lo-=pad; hi+=pad;
+ var t0=trendPts[0].t, t1=Math.max(trendPts[trendPts.length-1].t, t0+1000);
+ function X(t){return L+((t-t0)/(t1-t0))*pw}
+ function Y(z){return T+(1-(z-lo)/(hi-lo))*ph}
+ g.font='11px system-ui,sans-serif'; g.fillStyle=ink; g.strokeStyle='rgba(100,116,139,.22)'; g.lineWidth=1;
+ [hi-pad,(hi+lo)/2,lo+pad].forEach(function(v){
+  var y=Y(v); g.beginPath(); g.moveTo(L,y); g.lineTo(w-R,y); g.stroke();
+  g.textAlign='right'; g.fillText(ohm(v),L-6,y+4);
+ });
+ function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+ g.textAlign='left'; g.fillText(clock(t0),L,h-6);
+ g.textAlign='right'; g.fillText(clock(t1),w-R,h-6);
+ if(trendBase!==null){
+  var by=Y(trendBase); g.save(); g.setLineDash([6,4]); g.strokeStyle='#f59e0b'; g.lineWidth=1.4;
+  g.beginPath(); g.moveTo(L,by); g.lineTo(w-R,by); g.stroke(); g.restore();
+  g.fillStyle='#b45309'; g.textAlign='right'; g.fillText('baseline '+ohm(trendBase),w-R-4,by-5);
+ }
+ g.strokeStyle=acc; g.lineWidth=1.8; g.lineJoin='round'; g.beginPath();
+ var pen=false;
+ trendPts.forEach(function(q){
+  if(q.z===null){ pen=false; return; }
+  var x=X(q.t), y=Y(q.z);
+  if(pen) g.lineTo(x,y); else g.moveTo(x,y);
+  pen=true;
+ });
+ g.stroke();
+ if(ok.length===1){ g.fillStyle=acc; g.beginPath(); g.arc(X(ok[0].t),Y(ok[0].z),3,0,6.3); g.fill(); }
+ if(note){
+  var refused=trendPts.length-ok.length;
+  note.textContent=ok.length+' reading'+(ok.length>1?'s':'')+' since this page was opened'+
+   (refused?', '+refused+' refused (shown as gaps)':'')+
+   '. The history is kept in this page only; it starts again on reload.';
+ }
+}
+window.addEventListener('resize',function(){drawTrend()});
+
+/* ---- formulas, with the numbers of the latest reading ------------------- */
+function fillFormulas(n){
+ var f1=$('fx1'), f2=$('fx2'), f3=$('fx3'); if(!f1) return;
+ var mv=(n.vpp!=null&&+n.vpp>0)?(+n.vpp).toFixed(1)+' mV':null;
+ if(n.z>0) f1.textContent='Now: V = '+mv+' gives R = '+ohm(+n.z)+'.';
+ else if(n.range_min_ohm>0&&n.range_max_ohm>0)
+  f1.textContent='Now: V = '+(mv||'no signal')+' is outside the calibration ('+ohm(+n.range_min_ohm)+' to '+ohm(+n.range_max_ohm)+'), so no resistance is calculated.';
+ else f1.textContent='Now: no calibration is stored, so no resistance is calculated.';
+ var k=(n.temp_coeff_per_c!=null)?+n.temp_coeff_per_c:null;
+ if(n.temperature_c!=null&&n.z_comp25!=null&&n.z>0)
+  f2.textContent='Now: R = '+ohm(+n.z)+', T = '+(+n.temperature_c).toFixed(1)+' \u00B0C, k = '+k+' gives R25 = '+ohm(+n.z_comp25)+'.';
+ else f2.textContent='Not applied: no confirmed temperature sensor'+(k!==null?' (k is set to '+k+' per degree)':'')+'.';
+ if(n.z>0&&n.baseline_ohm!=null&&+n.baseline_ohm>0&&n.stress_pct!=null)
+  f3.textContent='Now: R = '+ohm(+n.z)+', baseline = '+ohm(+n.baseline_ohm)+' gives '+((+n.stress_pct)>=0?'+':'')+(+n.stress_pct).toFixed(1)+' %.';
+ else f3.textContent='Not available yet: the baseline is still being learned ('+(n.baseline_samples||0)+' readings so far).';
+}
+
+/* ---- "Measure now", offered while the instrument is warming up ----------
+   Warm-up never blocks a measurement; it only makes one noisier. This takes
+   the next reading on purpose and says so, with its own measured scatter. */
+function measureNow(){
+ var out=$('warmNow'); if(out) out.textContent='Measuring\u2026';
+ go('live');
+ get('/live',function(d){
+  var n=(d.nodes||[])[0];
+  if(!out) return;
+  if(!n){ out.textContent='No node is reporting.'; return; }
+  if(n.z>0){
+   out.textContent='Measured now: '+ohm(+n.z)+
+    ((n.sigma_pct!=null&&isFinite(+n.sigma_pct)&&+n.sigma_pct>0)?' \u00B1 '+(+n.sigma_pct).toFixed(2)+' %':'')+
+    (d.warm_up?' (taken during warm-up, so expect more scatter than normal)':'');
+  } else if(n.z===-3&&n.range_side==='above'){
+   out.textContent='Measured now: above the calibrated range, or the probes are not touching the plant.';
+  } else if(n.z===-3&&n.range_side==='below'){
+   out.textContent='Measured now: below the calibrated range, or the probes are touching each other.';
+  } else {
+   out.textContent='Measured now: '+nodeStateLabel(n.z)[0]+'.';
+  }
+ },function(m){ if(out) out.textContent='Could not measure: '+m+'.'; });
 }
 
 function drawSpark(i){
@@ -2632,6 +2777,8 @@ function tick(){
 
   nodes.forEach(function(n,i){
    var st=nodeStateLabel(n.z);
+   if(n.z===-3 && n.range_side==='above') st=['Above the calibrated range, or the probes are not touching the plant','warn','HIGH'];
+   if(n.z===-3 && n.range_side==='below') st=['Below the calibrated range, or the probes are touching each other','warn','LOW'];
    var tag=$('ndt'+i); if(tag) tag.innerHTML='<span class="tag '+st[1]+'">'+st[2]+'</span>';
    var k=$('ndk'+i); if(k) k.textContent=n.name||('Node '+(i+1));
 
@@ -2667,6 +2814,8 @@ function tick(){
     var e=$('ndv'+i);
     if(e){
      if(n.z_estimate!=null && +n.z_estimate>0) e.textContent='≈ '+ohm(+n.z_estimate);
+     else if(n.z===-3 && n.range_side==='above' && +n.range_max_ohm>0) e.textContent='> '+ohm(+n.range_max_ohm);
+     else if(n.z===-3 && n.range_side==='below' && +n.range_min_ohm>0) e.textContent='< '+ohm(+n.range_min_ohm);
      else e.textContent='—';
     }
    }
@@ -2701,10 +2850,15 @@ function tick(){
   renderFleet(nodes);
 
   var n0=nodes[0]||{};
+  if(nodes.length){ trendPush(n0); fillFormulas(n0); }
 
   /* Layer profile. Only the periodic sweep fills these, so they stay blank
      until one has run and the fixture reference exists. */
-  if(n0.layer_outer_ohm!=null){
+  if(n0.layer_outer_ohm!=null && !(n0.z>0)){
+   $('layers').innerHTML='<tr><td colspan="2" style="color:var(--ink3);text-align:center;padding:16px">'+
+    'No valid reading right now, so there is no layer profile to show.</td></tr>';
+   $('layerNote').innerHTML='';
+  } else if(n0.layer_outer_ohm!=null){
    $('layers').innerHTML=
     row('Outer &mdash; around the cells',ohm(n0.layer_outer_ohm))+
     row('Middle &mdash; membrane',ohm(n0.layer_middle_ohm))+
@@ -5548,6 +5702,33 @@ void handleLiveData() {
         est = precisionModelPredictR(i, vpp);
       json += (isfinite(est) && est > 0.0f) ? String(est, 1) : String("null");
     }
+    // A refused reading is refused for one of two very different reasons: the
+    // signal is larger than the largest calibration point (resistance above
+    // the span, which is also exactly what open probes look like) or smaller
+    // than the smallest (below the span, or the probes are shorted). A bare
+    // dash hides which, and "nothing is shown" is all the operator can report.
+    // No resistance is invented here: only the side, and the span's two ends.
+    {
+      float vLo = 0.0f, vHi = 0.0f;
+      for (uint8_t k = 0; k < PRECISION_POINTS; ++k) {
+        const float v = precisionVppMv[i][k];
+        if (!(v >= PRECISION_MIN_VPP_MV)) continue;
+        if (vLo == 0.0f || v < vLo) vLo = v;
+        if (v > vHi) vHi = v;
+      }
+      if (precisionResolvableMaxOhm[i] <= 0.0f && vHi > 0.0f) precisionAuditCurve(i);
+      float rMin = precisionResolvableMinOhm[i], rMax = precisionResolvableMaxOhm[i];
+      if (vHi == 0.0f) {
+        float a = 0, b = 0, c = 0, d = 0;
+        if (fixtureLiveSpan(i, a, b, c, d)) { vLo = a; vHi = b; rMin = c; rMax = d; }
+      }
+      json += ",\"range_side\":";
+      if (z == -3.0f && hasVpp && vHi > 0.0f && vpp > vHi)      json += "\"above\"";
+      else if (z == -3.0f && hasVpp && vHi > 0.0f && vpp < vLo) json += "\"below\"";
+      else                                                      json += "null";
+      json += ",\"range_min_ohm\":" + String(rMin, 1);
+      json += ",\"range_max_ohm\":" + String(rMax, 1);
+    }
     // The live view needs the real uncertainty and the sequence number: the
     // first so a reading carries its error bar, the second so the sparkline
     // only advances on a genuinely NEW measurement rather than on every poll.
@@ -7553,6 +7734,26 @@ static float fixtureZ(uint8_t node, uint8_t fi, float vppMv) {
   return -1.0f;                                     // outside the captured span
 }
 
+// Which sweep slot holds the frequency the live measurement runs at, or -1.
+static int fixtureLiveFreqIndex() {
+  for (uint8_t k = 0; k < SWEEP_FREQ_COUNT; ++k)
+    if ((uint32_t)SWEEP_FREQS_HZ[k] == cfgDriveHz) return (int)k;
+  return -1;
+}
+
+// The fixture table's two ends at the live frequency: signal and resistance.
+// False when the fixture cannot serve the live reading.
+bool fixtureLiveSpan(uint8_t node, float& vLo, float& vHi, float& rMin, float& rMax) {
+  const int fi = fixtureLiveFreqIndex();
+  if (node >= MAX_PLANTS || fi < 0 || fixPtCount[node] < 2) return false;
+  const uint8_t n = fixPtCount[node];
+  vLo  = fixPtVpp[node][0][fi];
+  vHi  = fixPtVpp[node][n - 1][fi];
+  rMin = fixPtOhms[node][0];
+  rMax = fixPtOhms[node][n - 1];
+  return vLo > 0.01f && vHi > vLo;
+}
+
 // The fixture's own phase at this frequency, interpolated to wherever the
 // reading sits. A resistive reference defines "no lag", so subtracting this
 // is what leaves the sample's genuine phase.
@@ -8984,6 +9185,29 @@ float resistanceFromPrecisionVpp(uint8_t plantIdx, float vppMv) {
   precisionResolveMethod[plantIdx] = "reject";
 
   precisionUpdateCalibrationCount(plantIdx);
+
+  // The live table is empty but the fixture has been characterised.
+  //
+  // `fix <ohms>` fills the fixture table: the same instrument, the same known
+  // resistors, captured at every sweep frequency including the one the live
+  // measurement runs at. On 15 Nov 2026 the board was calibrated that way at
+  // 10 k / 33 k / 68 k / 100 k and checked against a 47 k it had never seen
+  // (46.49 k) -- and the live reading still refused everything, because this
+  // function only ever looked at the other table, which nobody had filled.
+  // The sweep and the live reading are the same measurement at this
+  // frequency, so the fixture's interpolation is used here too. Outside its
+  // span the reading is still refused, exactly as before.
+  if (precisionCalibrationCount[plantIdx] == 0 && fixtureSolved[plantIdx]) {
+    const int fi = fixtureLiveFreqIndex();
+    if (fi >= 0) {
+      const float zf = fixtureZ(plantIdx, (uint8_t)fi, vppMv);
+      if (zf > 0.0f) {
+        precisionResolveMethod[plantIdx] = "interp";
+        return zf;
+      }
+      return -3.0f;
+    }
+  }
 
   int captured[PRECISION_POINTS];
   int count = 0;
