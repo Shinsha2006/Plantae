@@ -39,6 +39,12 @@ const char* SUPABASE_HOST = "mcwajvtxxkhksbdxnplk.supabase.co";
 const char* SUPABASE_REST_URL = "https://mcwajvtxxkhksbdxnplk.supabase.co/rest/v1/telemetry_logs";
 // Enter the Supabase publishable/anon key from the dashboard and store it in NVS.
 char supabaseApiKey[256] = "";
+// The project's publishable key: the same one the public website ships in its
+// page source. It identifies the project and grants nothing by itself; every
+// device call is still checked against that device's own SEC- token. Used when
+// no key has been saved on the device, so a freshly flashed or erased board
+// uploads without anyone having to paste a key into it.
+const char* SUPABASE_DEFAULT_KEY = "sb_publishable_l54wcylv2cIkrZHO1fjPmQ_Y069DSyz";
 
 // Cloud Pairing Variables
 // UUID is deterministic from the hardware MAC. Token is random and stored in NVS.
@@ -4050,6 +4056,7 @@ void loadSupabaseApiKey() {
     prefs.begin("plantae_sys", true);
     String key = prefs.getString("sb_api_key", "");
     key.trim();
+    if (key.length() == 0) key = SUPABASE_DEFAULT_KEY;
     key.toCharArray(supabaseApiKey, sizeof(supabaseApiKey));
     prefs.end();
     nvsUnlock();
