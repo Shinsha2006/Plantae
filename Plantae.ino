@@ -305,6 +305,7 @@ extern uint8_t plantDx[MAX_PLANTS];
 extern float plantDxConf[MAX_PLANTS];
 const char* dxName(uint8_t d);
 const char* dxExplain(uint8_t d);
+String plainStatusJson(uint8_t i, float zNow);
 
 extern const uint32_t SWEEP_FREQS_HZ[];
 extern const uint8_t  SWEEP_FREQ_N;
@@ -848,6 +849,54 @@ float    baselineZ[MAX_PLANTS] = {};
 uint32_t baselineCount[MAX_PLANTS] = {};
 float    stressPct[MAX_PLANTS] = {};
 
+// ---------------------------------------------------------------------
+// Plain-word plant status.
+//
+// The slow baseline above follows the plant within minutes, so a plant that
+// dries out over a day drags its own baseline up with it and never looks
+// stressed. The status below is measured against something that does not
+// move: the level this plant read at when the grower said "it is healthy
+// and watered now". Two copies are kept, raw and temperature-corrected, and
+// like is only ever compared with like.
+//
+// The bands are provisional. +25 % is the rise Reynolds et al. (IEEE Trans.
+// AgriFood Electronics, 2023) saw within an hour of induced drought; +10 %
+// is an early band set here, above this instrument's own scatter. They have
+// to be confirmed by a dry-down trial on the crop in question.
+// ---------------------------------------------------------------------
+#define STATUS_SMOOTH_ALPHA     0.01f     // ~100 readings
+#define STATUS_MIN_READINGS     100
+#define STATUS_THIRSTY_PCT      10.0f
+#define STATUS_DROUGHT_PCT      25.0f
+#define STATUS_WET_PCT         -10.0f
+#define SOIL_ANSWER_VALID_MS    (12UL * 3600UL * 1000UL)
+float    statusSmoothRaw[MAX_PLANTS]  = {};
+float    statusSmoothComp[MAX_PLANTS] = {};
+uint32_t statusSmoothN[MAX_PLANTS]    = {};
+uint32_t statusCompN[MAX_PLANTS]      = {};
+float    statusRefRaw[MAX_PLANTS]     = {};
+float    statusRefComp[MAX_PLANTS]    = {};
+// What the grower last said about the soil, for when no soil probe is fitted.
+uint8_t  soilAnswer       = 0;            // 0 none, 1 dry, 2 wet
+uint32_t soilAnswerAtMs   = 0;
+
+static inline bool soilAnswerFresh() {
+  return soilAnswer != 0 && (millis() - soilAnswerAtMs) < SOIL_ANSWER_VALID_MS;
+}
+static void statusObserve(uint8_t idx, float z, float zComp) {
+  if (idx >= MAX_PLANTS || !isfinite(z) || z <= 0.0f) return;
+  if (statusSmoothN[idx] == 0) statusSmoothRaw[idx] = z;
+  else statusSmoothRaw[idx] += STATUS_SMOOTH_ALPHA * (z - statusSmoothRaw[idx]);
+  if (statusSmoothN[idx] < 0xFFFFFFFFUL) statusSmoothN[idx]++;
+  if (isfinite(zComp) && zComp > 0.0f) {
+    if (statusCompN[idx] == 0) statusSmoothComp[idx] = zComp;
+    else statusSmoothComp[idx] += STATUS_SMOOTH_ALPHA * (zComp - statusSmoothComp[idx]);
+    if (statusCompN[idx] < 0xFFFFFFFFUL) statusCompN[idx]++;
+  } else {
+    statusCompN[idx] = 0;                 // sensor gone: start again when it returns
+  }
+}
+
 // --- Diurnal recovery ---------------------------------------------
 //
 // A healthy plant loses turgor through the day and recovers it overnight, so
@@ -1119,6 +1168,7 @@ static String plantTrendsJson(uint8_t n) {
 // Fold a new reading into the baseline and the day's diurnal window.
 static void updatePlantTrends(uint8_t idx, float z, float zComp) {
   if (idx >= MAX_PLANTS || !isfinite(z) || z <= 0.0f) return;
+  statusObserve(idx, z, zComp);
 
   // Baseline in log space: impedance spans decades, so a linear mean would be
   // dragged around by the largest excursions.
@@ -1547,6 +1597,9 @@ header{position:sticky;top:0;z-index:100;padding:12px 0 4px;
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .warmbar{display:flex;flex-direction:column;gap:3px;margin:12px 0 0;padding:11px 16px;border:1px solid #fcd34d;background:#fffbeb;border-radius:14px;color:#78350f;font-size:.78rem;line-height:1.45}
 .warmbar b{font-weight:800}
+.stword{font-size:1.9rem;font-weight:900;line-height:1.15;margin-top:4px}
+.stword.good{color:#059669}.stword.warn{color:#b45309}.stword.bad{color:#dc2626}.stword.idle{color:var(--ink3)}
+.staction{font-weight:700;margin-top:6px}
 .warmact{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px}
 .warmact .btn{padding:7px 14px;font-size:.78rem}
 #warmNow{font-weight:700}
@@ -1784,6 +1837,18 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
   <!-- LIVE -->
   <section class="view" id="v-live">
     <h2>Live readings</h2>
+    <div class="card" id="stCard">
+      <div class="eyebrow">How is this plant?</div>
+      <div id="stWord" class="stword">&mdash;</div>
+      <p id="stDetail" class="note" style="margin-top:6px"></p>
+      <p id="stAction" class="staction"></p>
+      <div class="row" style="margin-top:12px">
+        <div class="f"><button class="btn p" onclick="setHealthy()">This plant is healthy now</button></div>
+        <div class="f"><button class="btn" onclick="soilSay('dry')">Soil feels dry</button></div>
+        <div class="f"><button class="btn" onclick="soilSay('wet')">Soil feels wet</button></div>
+      </div>
+      <p id="stFoot" class="note" style="margin-top:8px"></p>
+    </div>
     <div class="card">
       <div class="eyebrow">Ready check</div>
       <table><tbody id="ready"><tr><td colspan="2" style="color:var(--ink3);text-align:center;padding:14px">Checking&hellip;</td></tr></tbody></table>
@@ -2709,6 +2774,25 @@ function renderAir(d){
   row('Relative humidity',(+d.air_rh_pct).toFixed(0)+' %')+
   (d.air_vpd_kpa!=null?row('Air VPD',(+d.air_vpd_kpa).toFixed(2)+' kPa'):'');
 }
+function renderStatus(n){
+ var w=$('stWord'); if(!w) return;
+ var s=n&&n.status; if(!s||!s.word){ w.textContent='\u2014'; w.className='stword idle'; return; }
+ var cls={healthy:'good',well_watered:'good',thirsty:'warn',water_stress:'warn',not_recovering:'warn',
+  drought:'bad',overwatered:'bad',tissue_damage:'bad'}[s.key]||'idle';
+ w.textContent=s.word; w.className='stword '+cls;
+ $('stDetail').textContent=s.detail||'';
+ $('stAction').textContent=s.action||'';
+ var f=[];
+ if(s.reference_ohm!=null) f.push('Healthy level: '+ohm(+s.reference_ohm)+(s.temperature_corrected?' (temperature-corrected)':''));
+ if(s.change_pct!=null) f.push('now '+((+s.change_pct)>=0?'+':'')+(+s.change_pct).toFixed(1)+' %');
+ f.push('soil: '+s.soil+(s.soil_source==='grower'?' (you said so)':s.soil_source==='probe'?' (probe)':''));
+ $('stFoot').textContent=f.join(' \u00B7 ')+'. The limits used are provisional until checked on this crop.';
+}
+function setHealthy(){
+ if(!confirm('Use the plant\'s present reading as its healthy level? Do this when it is watered and looks well.')) return;
+ get('/plant_ref?set=1',function(){toast('Healthy level saved.')},function(e){toast('Not saved: '+e+'.')});
+}
+function soilSay(st){get('/soil_check?state='+st,function(){toast('Noted: soil is '+st+'.')},function(e){toast('Not saved: '+e+'.')})}
 function trimShow(d){
  var m=$('trimMsg'); if(!m) return;
  var pc=+d.trim_pct||0;
@@ -3003,6 +3087,7 @@ function tick(){
 
   renderFleet(nodes);
   renderAir(d);
+  renderStatus(nodes[0]);
 
   var n0=nodes[0]||{};
   if(nodes.length){ trendPush(n0); fillFormulas(n0); }
@@ -5911,6 +5996,7 @@ void handleLiveData() {
     json += ",\"tissue_c_nf\":";
     json += isfinite(tissueCnF[i]) ? String(tissueCnF[i], 3) : String("null");
     json += ",\"diagnosis\":\"" + String(dxName(plantDx[i])) + "\"";
+    json += ",\"status\":" + plainStatusJson(i, (hasZ ? z : -1.0f));
     json += ",\"novelty\":";
     json += noveltyJson(i);
     // Trend state. /live is the only surface the field portal reads, so it
@@ -9322,8 +9408,9 @@ static void mlDiagnose(uint8_t idx) {
   const float zR    = isfinite(zRfleet) ? zRfleet : zRraw;
   const float zC    = zOf(FEAT_LOG_C);
   const float zDisp = zOf(FEAT_DISPERSION);
-  const bool  wet   = soilSensorPresent && currentSoilPercent >= 55;
-  const bool  dry   = soilSensorPresent && currentSoilPercent >= 0 && currentSoilPercent < 35;
+  const bool  probe = soilSensorPresent && currentSoilPercent >= 0;
+  const bool  wet   = probe ? (currentSoilPercent >= 55) : (soilAnswerFresh() && soilAnswer == 2);
+  const bool  dry   = probe ? (currentSoilPercent < 35)  : (soilAnswerFresh() && soilAnswer == 1);
 
   const float conf = constrain(100.0f * (nv - 1.6f) / 2.4f, 10.0f, 99.0f);
 
@@ -9345,6 +9432,177 @@ static void mlDiagnose(uint8_t idx) {
   }
   plantDx[idx] = DX_UNUSUAL;
   plantDxConf[idx] = conf * 0.6f;
+}
+
+static void saveStatusRef() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_ref", false);
+  for (uint8_t i = 0; i < MAX_PLANTS; ++i) {
+    char k[8];
+    snprintf(k, sizeof(k), "r%u", i); prefs.putFloat(k, statusRefRaw[i]);
+    snprintf(k, sizeof(k), "c%u", i); prefs.putFloat(k, statusRefComp[i]);
+  }
+  prefs.end();
+  nvsUnlock();
+}
+static void loadStatusRef() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_ref", true);
+  for (uint8_t i = 0; i < MAX_PLANTS; ++i) {
+    char k[8];
+    snprintf(k, sizeof(k), "r%u", i); statusRefRaw[i]  = prefs.getFloat(k, 0.0f);
+    snprintf(k, sizeof(k), "c%u", i); statusRefComp[i] = prefs.getFloat(k, 0.0f);
+    if (!isfinite(statusRefRaw[i])  || statusRefRaw[i]  < 0.0f) statusRefRaw[i]  = 0.0f;
+    if (!isfinite(statusRefComp[i]) || statusRefComp[i] < 0.0f) statusRefComp[i] = 0.0f;
+  }
+  prefs.end();
+  nvsUnlock();
+}
+
+// One plant, one word. Everything here is derived from measurements the
+// device has actually taken; where it cannot tell, it says what it needs.
+String plainStatusJson(uint8_t i, float zNow) {
+  const char* key = "none";
+  const char* word = "";
+  String detail, action;
+  float changePct = NAN;
+  float refUsed = 0.0f;
+  bool  corrected = false;
+
+  const bool probe  = soilSensorPresent && currentSoilPercent >= 0;
+  const bool wet    = probe ? (currentSoilPercent >= 55) : (soilAnswerFresh() && soilAnswer == 2);
+  const bool dry    = probe ? (currentSoilPercent < 35)  : (soilAnswerFresh() && soilAnswer == 1);
+  const char* soil  = wet ? "wet" : (dry ? "dry" : "unknown");
+
+  if (i >= MAX_PLANTS) {
+    key = "none";
+  } else if (zNow == -2.0f) {
+    key = "not_calibrated"; word = "Not calibrated";
+    detail = "The device has no calibration to turn its signal into a reading.";
+    action = "Capture the reference resistors on the Calibrate page.";
+  } else if (zNow == -3.0f || zNow == -4.0f) {
+    key = "out_of_range"; word = "Out of range";
+    detail = "The plant reads outside the range the device was calibrated for.";
+    action = "Move the clips closer together, or capture a larger reference resistor.";
+  } else if (!(zNow > 0.0f) || plantDx[i] == DX_CONTACT_FAULT) {
+    key = "check_clips"; word = "Check the clips";
+    detail = "The device is not getting a steady signal through the plant.";
+    action = "Re-seat both clips on the leaf and make sure they do not touch each other.";
+  } else if (statusSmoothN[i] < STATUS_MIN_READINGS) {
+    key = "settling"; word = "Settling";
+    detail = "Collecting readings: " + String((unsigned long)statusSmoothN[i]) + " of " + String((int)STATUS_MIN_READINGS) + ".";
+    action = "Leave the clips where they are.";
+  } else {
+    // Like with like: corrected against corrected when both exist.
+    float now = 0.0f;
+    if (statusRefComp[i] > 0.0f && statusCompN[i] >= STATUS_MIN_READINGS) {
+      now = statusSmoothComp[i]; refUsed = statusRefComp[i]; corrected = true;
+    } else if (statusRefRaw[i] > 0.0f) {
+      now = statusSmoothRaw[i]; refUsed = statusRefRaw[i];
+    }
+    if (!(refUsed > 0.0f)) {
+      key = "no_reference"; word = "Needs a starting point";
+      detail = "The device judges this plant against itself, and has not been told what healthy looks like yet.";
+      action = "Water the plant, wait an hour, then press \"This plant is healthy now\".";
+    } else {
+      changePct = (now - refUsed) / refUsed * 100.0f;
+      const String pc = String(fabsf(changePct), 0) + " %";
+      if (plantDx[i] == DX_MEMBRANE_LOSS || plantDx[i] == DX_MACERATION) {
+        key = "tissue_damage"; word = "Possible tissue damage";
+        detail = "The way the signal changes with frequency no longer looks like healthy cells.";
+        action = "Inspect this plant closely for rot, cold injury or disease.";
+      } else if (changePct >= STATUS_THIRSTY_PCT) {
+        const bool severe = changePct >= STATUS_DROUGHT_PCT;
+        if (wet) {
+          key = "overwatered"; word = "Overwatered";
+          detail = "Resistance is " + pc + " above this plant's healthy level while the soil is wet. Water is there but the plant is not taking it up.";
+          action = "Stop watering and let the soil dry. Check the roots for rot if it does not recover.";
+        } else if (dry) {
+          key = severe ? "drought" : "thirsty";
+          word = severe ? "Drought stress" : "Thirsty";
+          detail = "Resistance is " + pc + " above this plant's healthy level and the soil is dry. There is less free water in the tissue.";
+          action = severe ? "Water now. This plant has been short of water for some time."
+                          : "Water this plant soon.";
+        } else {
+          key = "water_stress"; word = "Water stress";
+          detail = "Resistance is " + pc + " above this plant's healthy level. That means less free water in the tissue, but the reading alone cannot say why.";
+          action = "Feel the soil and tell the device: dry means thirsty, wet means overwatered.";
+        }
+      } else if (changePct <= STATUS_WET_PCT) {
+        key = "well_watered"; word = "Well watered";
+        detail = "Resistance is " + pc + " below this plant's healthy level, as it is after watering.";
+        action = wet ? "No water needed. If the soil stays wet for days, hold off watering."
+                     : "No water needed.";
+      } else if (plantDx[i] == DX_RECOVERY_LOSS) {
+        key = "not_recovering"; word = "Not recovering at night";
+        detail = "The daytime reading looks normal, but the plant is no longer getting back to its night-time level.";
+        action = "Check watering and roots over the next few days.";
+      } else {
+        key = "healthy"; word = "Healthy";
+        detail = "Within " + String((int)STATUS_THIRSTY_PCT) + " % of this plant's healthy level.";
+        action = "Nothing to do.";
+      }
+    }
+  }
+
+  String j = "{\"key\":\""; j += key; j += "\"";
+  j += ",\"word\":\"" + jsonEscape(String(word)) + "\"";
+  j += ",\"detail\":\"" + jsonEscape(detail) + "\"";
+  j += ",\"action\":\"" + jsonEscape(action) + "\"";
+  j += ",\"change_pct\":" + (isfinite(changePct) ? String(changePct, 1) : String("null"));
+  j += ",\"reference_ohm\":" + (refUsed > 0.0f ? String(refUsed, 0) : String("null"));
+  j += ",\"temperature_corrected\":" + String(corrected ? "true" : "false");
+  j += ",\"soil\":\""; j += soil; j += "\"";
+  j += ",\"soil_source\":\""; j += (probe ? "probe" : (soilAnswerFresh() ? "grower" : "none")); j += "\"";
+  j += ",\"readings\":" + String((unsigned long)(i < MAX_PLANTS ? statusSmoothN[i] : 0));
+  j += ",\"provisional\":true}";
+  return j;
+}
+
+// /plant_ref?set=1[&node=N]   take the present level as "healthy"
+// /plant_ref?clear=1[&node=N] forget it
+void handlePlantRef() {
+  sendLocalApiHeaders();
+  int node = server.hasArg("node") ? server.arg("node").toInt() : 0;
+  if (node < 0 || node >= MAX_PLANTS) node = 0;
+  if (server.hasArg("clear")) {
+    statusRefRaw[node] = 0.0f; statusRefComp[node] = 0.0f;
+    saveStatusRef();
+    server.send(200, "application/json", "{\"ok\":true,\"cleared\":true}");
+    return;
+  }
+  if (!server.hasArg("set")) {
+    String j = "{\"ok\":true,\"reference_ohm\":" + String(statusRefRaw[node], 0);
+    j += ",\"reference_comp_ohm\":" + String(statusRefComp[node], 0) + "}";
+    server.send(200, "application/json", j);
+    return;
+  }
+  if (statusSmoothN[node] < STATUS_MIN_READINGS || !(statusSmoothRaw[node] > 0.0f)) {
+    server.send(409, "application/json",
+      "{\"ok\":false,\"error\":\"not enough steady readings yet, leave the clips on for a minute and try again\"}");
+    return;
+  }
+  statusRefRaw[node]  = statusSmoothRaw[node];
+  statusRefComp[node] = (statusCompN[node] >= STATUS_MIN_READINGS) ? statusSmoothComp[node] : 0.0f;
+  saveStatusRef();
+  String j = "{\"ok\":true,\"reference_ohm\":" + String(statusRefRaw[node], 0);
+  j += ",\"reference_comp_ohm\":" + String(statusRefComp[node], 0) + "}";
+  server.send(200, "application/json", j);
+}
+
+// /soil_check?state=dry|wet|clear   what the grower felt in the pot
+void handleSoilCheck() {
+  sendLocalApiHeaders();
+  String st = server.hasArg("state") ? server.arg("state") : "";
+  st.toLowerCase();
+  if (st == "dry")      { soilAnswer = 1; soilAnswerAtMs = millis(); }
+  else if (st == "wet") { soilAnswer = 2; soilAnswerAtMs = millis(); }
+  else if (st == "clear") { soilAnswer = 0; }
+  else {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"state must be dry, wet or clear\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
 }
 
 static float precisionModelPredictR(uint8_t plantIdx, float vppMv) {
@@ -10491,6 +10749,9 @@ void pushTelemetryToSupabase() {
     // to guess at a verdict from absolute ohms -- which is the one metric the
     // drift and the weather damage most. Send the verdict itself.
     rows += ",\"diagnosis\":\"" + String(dxName(plantDx[i])) + "\"";
+    // The plain-word status, exactly as the device page shows it, so the
+    // website repeats the device's verdict and never works out its own.
+    rows += ",\"status\":" + plainStatusJson(i, snap[i].z);
     rows += ",\"diagnosis_conf_pct\":";
     rows += isfinite(plantDxConf[i]) ? String(plantDxConf[i], 1) : String("null");
     rows += ",\"novelty\":";
@@ -12570,6 +12831,7 @@ void setup() {
   for (uint8_t n = 0; n < MAX_PLANTS; ++n) precisionAuditCurve(n);
   loadManualConfig();
   loadTrim();
+  loadStatusRef();
   loadDiurnalHistory();
   loadFixtures();
 
@@ -12645,6 +12907,8 @@ void setup() {
   server.on("/fixture_status", handleFixtureStatus);
   server.on("/fixture_export", handleFixtureExport);
   server.on("/trim", handleTrim);
+  server.on("/plant_ref", handlePlantRef);
+  server.on("/soil_check", handleSoilCheck);
   server.on("/fixture_restore", HTTP_POST, handleFixtureRestore);
   server.on("/sweep_now", handleSweepNow);
   server.on("/observe", handleObserve);
