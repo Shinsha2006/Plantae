@@ -1855,6 +1855,16 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
       </div>
       <p id="stFoot" class="note" style="margin-top:8px"></p>
     </div>
+    <div class="card" id="pumpCard">
+      <div class="eyebrow">Automatic watering</div>
+      <p class="note" id="pumpMsg">Checking&hellip;</p>
+      <div class="row" style="margin-top:10px">
+        <div class="f"><button class="btn p" id="pumpToggle" onclick="pumpToggle()">Turn on</button></div>
+        <div class="f"><button class="btn" onclick="pumpTest()">Run once now</button></div>
+        <div class="f"><button class="btn" onclick="pumpStop()">Stop</button></div>
+      </div>
+      <p class="note" style="margin-top:8px">Needs a relay and pump on GPIO 5. Waters only when the plant reads thirsty and the soil is known to be dry.</p>
+    </div>
     <div class="card">
       <div class="eyebrow">Ready check</div>
       <table><tbody id="ready"><tr><td colspan="2" style="color:var(--ink3);text-align:center;padding:14px">Checking&hellip;</td></tr></tbody></table>
@@ -2794,6 +2804,25 @@ function renderStatus(n){
  f.push('soil: '+s.soil+(s.soil_source==='grower'?' (you said so)':s.soil_source==='probe'?' (probe)':''));
  $('stFoot').textContent=f.join(' \u00B7 ')+'. The limits used are provisional until checked on this crop.';
 }
+var pumpState=null;
+function pumpShow(d){
+ pumpState=d; var m=$('pumpMsg'), t=$('pumpToggle'); if(!m||!t) return;
+ t.textContent=d.enabled?'Turn off':'Turn on';
+ m.textContent=(d.enabled?'On. ':'Off. ')+(d.running?'Pump is running now. ':'')+
+  'Each run '+d.run_sec+' s, at least '+d.gap_min+' min apart, at most '+d.max_day+' a day. '+
+  'Runs in the last day: '+d.runs_today+'.'+
+  (d.last_run_min_ago!=null?' Last run '+d.last_run_min_ago+' min ago ('+d.last_reason+').':'');
+}
+function pumpLoad(){get('/pump',pumpShow,function(){})}
+function pumpToggle(){
+ var on=!(pumpState&&pumpState.enabled);
+ if(on&&!confirm('Let the device run the pump by itself when the plant reads thirsty? Check the hose and tray first.')) return;
+ get('/pump?enable='+(on?1:0),function(d){pumpShow(d);toast(on?'Automatic watering on.':'Automatic watering off.')},function(e){toast('Not changed: '+e+'.')});
+}
+function pumpTest(){get('/pump?test=1',function(d){pumpShow(d);toast('Pump running.')},function(e){toast('Not started: '+e+'.')})}
+function pumpStop(){get('/pump?stop=1',function(d){pumpShow(d);toast('Pump stopped.')},function(e){toast('Failed: '+e+'.')})}
+setTimeout(pumpLoad,1500);
+setInterval(pumpLoad,20000);
 function setHealthy(){
  if(!confirm('Use the plant\'s present reading as its healthy level? Do this when it is watered and looks well.')) return;
  get('/plant_ref?set=1',function(){toast('Healthy level saved.')},function(e){toast('Not saved: '+e+'.')});
@@ -9466,6 +9495,143 @@ static void loadStatusRef() {
   nvsUnlock();
 }
 
+// --- automatic watering ---------------------------------------------------
+//
+// A relay or MOSFET module on PUMP_GPIO switches a small pump or valve. OFF
+// unless the grower turns it on. It waters only when node 1's status is
+// "thirsty" or "drought", and those two words are only ever reached with dry
+// soil confirmed by a probe or by the grower -- an overwatered plant also
+// reads high, and watering that one would make it worse.
+//
+// Limits, because an unattended pump is how a bench gets flooded:
+//   * one run is 1-30 s, then the pin is forced off from loop();
+//   * at least pumpGapMin between runs, counted from boot too, so a board
+//     stuck in a reboot loop cannot water on every restart;
+//   * at most pumpMaxDay runs in any 24 h of uptime;
+//   * when the dry soil was the grower's word (no probe), that answer is
+//     cleared after one watering: the soil is no longer known to be dry.
+#define PUMP_GPIO 5
+bool          pumpEnabled   = false;
+bool          pumpActiveLow = false;
+uint16_t      pumpRunSec    = 5;
+uint16_t      pumpGapMin    = 60;
+uint8_t       pumpMaxDay    = 4;
+bool          pumpOn        = false;
+unsigned long pumpOnAtMs    = 0;
+unsigned long pumpLastRunMs = 0;      // set at boot: the gap applies from power-up
+bool          pumpEverRan   = false;
+unsigned long pumpDayStartMs = 0;
+uint8_t       pumpDayCount  = 0;
+unsigned long pumpLastCheckMs = 0;
+char          pumpLastWhy[24] = "never";
+
+static void pumpWrite(bool on) {
+  digitalWrite(PUMP_GPIO, (on != pumpActiveLow) ? HIGH : LOW);
+  pumpOn = on;
+}
+static void pumpClamp() {
+  pumpRunSec = constrain(pumpRunSec, (uint16_t)1, (uint16_t)30);
+  pumpGapMin = constrain(pumpGapMin, (uint16_t)10, (uint16_t)1440);
+  pumpMaxDay = constrain(pumpMaxDay, (uint8_t)1, (uint8_t)12);
+}
+static void savePump() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_pump", false);
+  prefs.putBool("en", pumpEnabled);
+  prefs.putBool("al", pumpActiveLow);
+  prefs.putUShort("run", pumpRunSec);
+  prefs.putUShort("gap", pumpGapMin);
+  prefs.putUChar("max", pumpMaxDay);
+  prefs.end();
+  nvsUnlock();
+}
+static void loadPump() {
+  if (nvsLock()) {
+    prefs.begin("plantae_pump", true);
+    pumpEnabled   = prefs.getBool("en", false);
+    pumpActiveLow = prefs.getBool("al", false);
+    pumpRunSec    = prefs.getUShort("run", 5);
+    pumpGapMin    = prefs.getUShort("gap", 60);
+    pumpMaxDay    = prefs.getUChar("max", 4);
+    prefs.end();
+    nvsUnlock();
+  }
+  pumpClamp();
+  pinMode(PUMP_GPIO, OUTPUT);
+  pumpWrite(false);
+  pumpLastRunMs = millis();
+  pumpDayStartMs = millis();
+}
+static void pumpDayRoll() {
+  if (millis() - pumpDayStartMs >= 86400000UL) { pumpDayStartMs = millis(); pumpDayCount = 0; }
+}
+static bool pumpStart(const char* why) {
+  pumpDayRoll();
+  if (pumpOn || pumpDayCount >= pumpMaxDay) return false;
+  pumpWrite(true);
+  pumpOnAtMs = millis();
+  pumpLastRunMs = pumpOnAtMs;
+  pumpEverRan = true;
+  pumpDayCount++;
+  strlcpy(pumpLastWhy, why, sizeof(pumpLastWhy));
+  return true;
+}
+void pumpService() {
+  const unsigned long now = millis();
+  if (pumpOn) {
+    if (now - pumpOnAtMs >= (unsigned long)pumpRunSec * 1000UL) pumpWrite(false);
+    return;
+  }
+  if (!pumpEnabled) return;
+  if (now - pumpLastCheckMs < 15000UL) return;
+  pumpLastCheckMs = now;
+  if (now - pumpLastRunMs < (unsigned long)pumpGapMin * 60000UL) return;
+  const String st = plainStatusJson(0, plants[0].filteredZ);
+  const bool thirsty = st.indexOf("\"key\":\"thirsty\"") >= 0 || st.indexOf("\"key\":\"drought\"") >= 0;
+  if (!thirsty) return;
+  const bool growerSaid = st.indexOf("\"soil_source\":\"grower\"") >= 0;
+  if (pumpStart("plant thirsty") && growerSaid) soilAnswer = 0;
+}
+String pumpJson() {
+  pumpDayRoll();
+  String j = "{\"ok\":true,\"gpio\":" + String((int)PUMP_GPIO);
+  j += ",\"enabled\":" + String(pumpEnabled ? "true" : "false");
+  j += ",\"active_low\":" + String(pumpActiveLow ? "true" : "false");
+  j += ",\"running\":" + String(pumpOn ? "true" : "false");
+  j += ",\"run_sec\":" + String((int)pumpRunSec);
+  j += ",\"gap_min\":" + String((int)pumpGapMin);
+  j += ",\"max_day\":" + String((int)pumpMaxDay);
+  j += ",\"runs_today\":" + String((int)pumpDayCount);
+  j += ",\"last_run_min_ago\":" + (pumpEverRan ? String((millis() - pumpLastRunMs) / 60000UL) : String("null"));
+  j += ",\"last_reason\":\"" + String(pumpLastWhy) + "\"}";
+  return j;
+}
+// /pump                      report
+// /pump?enable=0|1&secs=N&gap_min=N&max_day=N&active_low=0|1   settings
+// /pump?test=1               one run now (counts toward the daily limit)
+// /pump?stop=1               off now
+void handlePump() {
+  sendLocalApiHeaders();
+  bool changed = false;
+  if (server.hasArg("stop")) pumpWrite(false);
+  if (server.hasArg("enable"))     { pumpEnabled = server.arg("enable").toInt() != 0; changed = true; }
+  if (server.hasArg("secs"))       { pumpRunSec = (uint16_t)constrain(server.arg("secs").toInt(), 1L, 30L); changed = true; }
+  if (server.hasArg("gap_min"))    { pumpGapMin = (uint16_t)constrain(server.arg("gap_min").toInt(), 10L, 1440L); changed = true; }
+  if (server.hasArg("max_day"))    { pumpMaxDay = (uint8_t)constrain(server.arg("max_day").toInt(), 1L, 12L); changed = true; }
+  if (server.hasArg("active_low")) {
+    const bool al = server.arg("active_low").toInt() != 0;
+    if (al != pumpActiveLow) { pumpActiveLow = al; pumpWrite(false); }
+    changed = true;
+  }
+  if (changed) { pumpClamp(); savePump(); }
+  if (server.hasArg("test") && !pumpStart("manual test")) {
+    server.send(409, "application/json",
+      "{\"ok\":false,\"error\":\"already running, or the daily limit of runs has been reached\"}");
+    return;
+  }
+  server.send(200, "application/json", pumpJson());
+}
+
 // One plant, one word. Everything here is derived from measurements the
 // device has actually taken; where it cannot tell, it says what it needs.
 String plainStatusJson(uint8_t i, float zNow) {
@@ -9554,6 +9720,8 @@ String plainStatusJson(uint8_t i, float zNow) {
 
   String j = "{\"key\":\""; j += key; j += "\"";
   j += ",\"word\":\"" + jsonEscape(String(word)) + "\"";
+  j += ",\"auto_water\":" + String(pumpEnabled ? "true" : "false");
+  j += ",\"waterings_today\":" + String((int)pumpDayCount);
   j += ",\"detail\":\"" + jsonEscape(detail) + "\"";
   j += ",\"action\":\"" + jsonEscape(action) + "\"";
   j += ",\"change_pct\":" + (isfinite(changePct) ? String(changePct, 1) : String("null"));
@@ -12839,6 +13007,7 @@ void setup() {
   loadManualConfig();
   loadTrim();
   loadStatusRef();
+  loadPump();
   loadDiurnalHistory();
   loadFixtures();
 
@@ -12915,6 +13084,7 @@ void setup() {
   server.on("/fixture_export", handleFixtureExport);
   server.on("/trim", handleTrim);
   server.on("/plant_ref", handlePlantRef);
+  server.on("/pump", handlePump);
   server.on("/soil_check", handleSoilCheck);
   server.on("/fixture_restore", HTTP_POST, handleFixtureRestore);
   server.on("/sweep_now", handleSweepNow);
@@ -13108,6 +13278,7 @@ void loop() {
   serviceSerialConsole();
   maintainWiFiConnection();
   ensureNetworkTime();
+  pumpService();
 
 
   // Periodic sensor acquisition is performed by the dedicated hardware task.
