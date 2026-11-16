@@ -326,6 +326,10 @@ extern float cfgNtcBeta;
 extern float cfgNtcSeries;
 extern bool  cfgTempSensorFitted;
 extern float currentNtcOhm;
+extern int16_t currentNtcRaw;
+extern float airTempC;
+extern float airRhPct;
+extern bool  sht41Present;
 extern bool     cfgWaveSine;        // sine excitation (#5)
 extern uint32_t cfgCarrierHz;
 extern volatile bool     sineActive;
@@ -754,6 +758,23 @@ float    driftRefBaseVpp   = 0.0f;      // Vpp it produced when baselined
 // live window no longer matches -- the UI then asks for a re-baseline.
 uint32_t driftRefBaseWindowMs = 0;
 float    driftGain         = 1.0f;      // multiplies every other node's Vpp
+// Manual trim. One known resistor, measured now, gives the factor that puts
+// the signal back where the calibration expects it. It corrects a uniform
+// gain change only, and only until the instrument drifts again.
+float    trimGain          = 1.0f;
+uint32_t trimSetAtMs       = 0;
+float    trimRefOhms       = 0.0f;
+#define TRIM_GAIN_MIN        0.95f
+#define TRIM_GAIN_MAX        1.05f
+void saveTrim();
+// The live loop's own most recent raw signals on the first node. The trim is
+// taken from these, not from a separate burst: a burst right after the drive
+// is restarted read about 0.3 % lower than the running loop, which is 1.8 %
+// in resistance at 47 k.
+#define TRIM_RING_N 48
+float    trimRing[TRIM_RING_N];
+uint8_t  trimRingCount     = 0;
+uint8_t  trimRingPos       = 0;
 float    driftGainRaw      = 1.0f;      // latest single-shot ratio, unsmoothed
 uint32_t driftUpdates      = 0;
 uint32_t driftLastUpdateMs = 0;
@@ -1763,7 +1784,17 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
   <!-- LIVE -->
   <section class="view" id="v-live">
     <h2>Live readings</h2>
+    <div class="card">
+      <div class="eyebrow">Ready check</div>
+      <table><tbody id="ready"><tr><td colspan="2" style="color:var(--ink3);text-align:center;padding:14px">Checking&hellip;</td></tr></tbody></table>
+    </div>
     <div id="nodes"></div>
+
+    <div class="card" id="airCard" style="display:none">
+      <div class="eyebrow">Air around the plant</div>
+      <table><tbody id="airRows"></tbody></table>
+      <p class="note" style="margin-top:8px">From the SHT41 sensor. Shown for context; the reading is corrected with the leaf thermistor, not with this.</p>
+    </div>
 
     <div class="card">
       <div class="eyebrow">Readings over time</div>
@@ -1771,18 +1802,6 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
       <p class="note" id="trendNote" style="margin-top:8px">Waiting for the first valid reading.</p>
     </div>
 
-    <div class="card">
-      <div class="eyebrow">How the number is calculated</div>
-      <p class="note" style="margin-bottom:6px"><b>1. Signal to resistance.</b> The device measures a signal size V. It finds the two calibration resistors R<sub>a</sub> and R<sub>b</sub> whose signals V<sub>a</sub> and V<sub>b</sub> sit either side of V, and reads the resistance off the straight line between them:</p>
-      <div class="fx">1/R = 1/R<sub>b</sub> + (1/R<sub>a</sub> &minus; 1/R<sub>b</sub>) &times; (1/V &minus; 1/V<sub>b</sub>) / (1/V<sub>a</sub> &minus; 1/V<sub>b</sub>)</div>
-      <div class="fxnow" id="fx1">&mdash;</div>
-      <p class="note" style="margin-bottom:6px"><b>2. Temperature correction.</b> Resistance is restated at 25 &deg;C, using the measured temperature T and a coefficient k per degree:</p>
-      <div class="fx">R<sub>25</sub> = R &times; (1 + k &times; (T &minus; 25))</div>
-      <div class="fxnow" id="fx2">&mdash;</div>
-      <p class="note" style="margin-bottom:6px"><b>3. Change from this plant&rsquo;s own baseline.</b> The baseline R<sub>base</sub> is the plant&rsquo;s own slow average, learned on the device:</p>
-      <div class="fx">change % = (R &minus; R<sub>base</sub>) / R<sub>base</sub> &times; 100</div>
-      <div class="fxnow" id="fx3">&mdash;</div>
-    </div>
 
     <div class="card">
       <div class="eyebrow">Fleet &amp; rhythm</div>
@@ -1927,6 +1946,19 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
       </div>
       <table><tbody id="fxRows"></tbody></table>
       <div class="msg" id="fxMsg"></div>
+      <div class="row" style="margin-top:14px">
+        <div class="f"><label>Known resistor on the probes (&Omega;)</label><input id="trimOhms" type="number" inputmode="numeric" placeholder="68000"></div>
+        <div class="f"><button class="btn p" onclick="trimNow()">Trim to this resistor</button></div>
+        <div class="f"><button class="btn" onclick="trimClear()">Remove trim</button></div>
+      </div>
+      <p class="note" id="trimMsg" style="margin-top:8px">No trim applied.</p>
+      <p class="note">Use this when a known resistor reads a little off. Wait for warm-up to finish, clip the resistor on, type its value and press the button (about 10 s). It corrects a small uniform shift; it does not replace calibration.</p>
+      <div class="row" style="margin-top:10px">
+        <div class="f"><a class="btn" href="/fixture_export" download="plantae-calibration.txt">Back up calibration</a></div>
+        <div class="f"><button class="btn" onclick="$('fxFile').click()">Restore from backup</button>
+          <input type="file" id="fxFile" accept=".txt,text/plain" style="display:none" onchange="restoreFixture(this)"></div>
+      </div>
+      <p class="note" style="margin-top:8px">The backup is a small text file holding the references you captured. Restoring replaces the stored calibration, and is refused if the file is damaged or from a different build.</p>
       <p class="note" style="margin-top:10px">
         <b>What the numbers mean.</b> Two independent estimates are made &mdash; one from the
         magnitude fit, one from the phase lag &mdash; and they should agree. Wide disagreement,
@@ -2425,7 +2457,7 @@ function go(v){
  $('v-'+v).classList.add('on');
  var b=document.querySelectorAll('nav button');for(var j=0;j<b.length;j++)b[j].classList.toggle('on',b[j].dataset.v===v);
  if(v==='cal'){loadCal();loadFixture();} if(v==='sys')loadSys(); if(v==='wifi')loadSettings(); if(v==='crops')renderCrops();
- if(v==='live')setTimeout(drawTrend,60);
+ if(v==='live'){setTimeout(drawTrend,60);loadTrendLog();}
 }
 function copy(id,btn){
  var t=$(id).textContent.trim();
@@ -2512,7 +2544,42 @@ function buildLiveCards(nodes){
 /* ---- readings chart --------------------------------------------------
    Valid readings from the first node, kept in this page only, since it
    was opened. Nothing is drawn across a refused reading: the pen lifts. */
-var trendPts=[], trendSeq=null, trendBase=null, TREND_MAX=900;
+var trendPts=[], trendSeq=null, trendBase=null, TREND_MAX=1800, trendLogged=0, trendLogTried=false;
+
+/* The device writes a reading to its own storage every few seconds. Loading
+   that file fills the chart with what was measured before this page was
+   opened, with no internet involved. Only rows from the current power-up are
+   used: the log stamps rows with seconds since start-up, and that clock
+   starts again at every boot, so older rows cannot be placed in time. */
+function loadTrendLog(){
+ if(trendLogTried) return; trendLogTried=true;
+ get('/health',function(hh){
+  var up=(+hh.uptime_ms||0)/1000; if(!(up>0)) return;
+  var x=new XMLHttpRequest(); x.open('GET','/download_log',true); x.timeout=20000;
+  x.onload=function(){
+   if(x.status<200||x.status>=300) return;
+   var rows=x.responseText.split('\n'), got=[], prev=Infinity;
+   for(var i=rows.length-1;i>=1;i--){
+    var c=rows[i].split(','); if(c.length<3) continue;
+    var u=+c[0]; if(!isFinite(u)||+c[1]!==0) continue;
+    if(u>up+5||u>=prev) break;            /* an earlier boot starts here */
+    prev=u;
+    var z=+c[2];
+    got.push({t:Date.now()-(up-u)*1000, z:(z>0)?z:null});
+    if(got.length>=1200) break;
+   }
+   if(!got.length) return;
+   got.reverse();
+   var first=trendPts.length?trendPts[0].t:Infinity;
+   got=got.filter(function(q){return q.t<first-1000});
+   trendLogged=got.length;
+   trendPts=got.concat(trendPts);
+   if(trendPts.length>TREND_MAX) trendPts=trendPts.slice(trendPts.length-TREND_MAX);
+   drawTrend();
+  };
+  x.send();
+ });
+}
 function trendPush(n){
  if(trendSeq===n.sequence) return;
  trendSeq=n.sequence;
@@ -2565,16 +2632,23 @@ function drawTrend(){
  if(ok.length===1){ g.fillStyle=acc; g.beginPath(); g.arc(X(ok[0].t),Y(ok[0].z),3,0,6.3); g.fill(); }
  if(note){
   var refused=trendPts.length-ok.length;
-  note.textContent=ok.length+' reading'+(ok.length>1?'s':'')+' since this page was opened'+
-   (refused?', '+refused+' refused (shown as gaps)':'')+
-   '. The history is kept in this page only; it starts again on reload.';
+  note.textContent=ok.length+' reading'+(ok.length>1?'s':'')+
+   (trendLogged?', '+trendLogged+' of the points loaded from the device\u2019s own log since it was switched on':' since this page was opened')+
+   (refused?', '+refused+' refused (shown as gaps)':'')+'.';
  }
 }
 window.addEventListener('resize',function(){drawTrend()});
 
 /* ---- formulas, with the numbers of the latest reading ------------------- */
 function fillFormulas(n){
- var f1=$('fx1'), f2=$('fx2'), f3=$('fx3'); if(!f1) return;
+ var f1=$('fx1'), f2=$('fx2'), f3=$('fx3'), f4=$('fx4'); if(!f1) return;
+ if(f4){
+  var sg=(n.sigma_pct!=null&&isFinite(+n.sigma_pct))?+n.sigma_pct:null;
+  if(n.z>0&&sg!==null){
+   var u=Math.sqrt(1*1+sg*sg);
+   f4.textContent='Now: tol = 1 %, s = '+sg.toFixed(2)+' % gives u = '+u.toFixed(2)+' %, so R = '+ohm(+n.z)+' \u00B1 '+ohm(+n.z*u/100)+'.';
+  } else f4.textContent='Not available: there is no valid reading with a measured scatter.';
+ }
  var mv=(n.vpp!=null&&+n.vpp>0)?(+n.vpp).toFixed(1)+' mV':null;
  if(n.z>0) f1.textContent='Now: V = '+mv+' gives R = '+ohm(+n.z)+'.';
  else if(n.range_min_ohm>0&&n.range_max_ohm>0)
@@ -2587,6 +2661,86 @@ function fillFormulas(n){
  if(n.z>0&&n.baseline_ohm!=null&&+n.baseline_ohm>0&&n.stress_pct!=null)
   f3.textContent='Now: R = '+ohm(+n.z)+', baseline = '+ohm(+n.baseline_ohm)+' gives '+((+n.stress_pct)>=0?'+':'')+(+n.stress_pct).toFixed(1)+' %.';
  else f3.textContent='Not available yet: the baseline is still being learned ('+(n.baseline_samples||0)+' readings so far).';
+}
+
+/* ---- ready check ---------------------------------------------------------
+   Everything a presenter needs to know before relying on the number, each
+   line from what the device itself reports. */
+var readyFx=null, readyWifi=null, readyAt=0;
+function readyTag(ok,txt){return '<span class="tag '+(ok===true?'ok':ok===false?'bad':'warn')+'">'+txt+'</span>'}
+function renderReady(d){
+ var box=$('ready'); if(!box) return;
+ if(Date.now()-readyAt>10000){
+  readyAt=Date.now();
+  get('/fixture_status',function(f){readyFx=f});
+  get('/wifi_status',function(w){readyWifi=w});
+ }
+ var n=(d.nodes||[])[0]||{}, h='';
+ h+=row('Converter (ADS1115)', d.ads_connected?readyTag(true,'OK')+' answering':readyTag(false,'FAULT')+' not found on the I2C wires');
+ if(n.range_min_ohm>0&&n.range_max_ohm>0)
+  h+=row('Calibration', readyTag(true,'OK')+' '+ohm(+n.range_min_ohm)+' to '+ohm(+n.range_max_ohm)+
+     (readyFx&&readyFx.points?' from '+readyFx.points+' references':''));
+ else h+=row('Calibration', readyTag(false,'NONE')+' no calibration is stored, so no resistance can be shown');
+ if(n.z>0) h+=row('Reading', readyTag(true,'OK')+' '+ohm(+n.z));
+ else if(n.z===-3&&n.range_side==='above') h+=row('Reading', readyTag(null,'HIGH')+' above the calibrated range, or the probes are not touching');
+ else if(n.z===-3&&n.range_side==='below') h+=row('Reading', readyTag(null,'LOW')+' below the calibrated range, or the probes are touching each other');
+ else h+=row('Reading', readyTag(false,'NONE')+' '+esc(nodeStateLabel(n.z)[0]));
+ if(d.warm_up){ var s=Math.max(0,Math.round((d.warmup_remaining_ms||0)/1000));
+  h+=row('Warm-up', readyTag(null,'WAIT')+' settling for another '+(s>=60?Math.floor(s/60)+' min '+(s%60)+' s':s+' s')); }
+ else h+=row('Warm-up', readyTag(true,'OK')+' settled');
+ h+=row('Temperature', n.temperature_c!=null?readyTag(true,'OK')+' '+(+n.temperature_c).toFixed(1)+' \u00B0C, readings corrected'
+       :readyTag(null,'OFF')+' no confirmed sensor, readings are not temperature corrected');
+ if(readyWifi){
+  h+=row('Wi-Fi', readyWifi.connected?readyTag(true,'OK')+' '+esc(readyWifi.ssid)+' ('+readyWifi.rssi+' dBm)'
+        :readyTag(null,'OFF')+' not joined to a network; the device\u2019s own Plantae-Hub network still works');
+  h+=row('Cloud upload', readyWifi.cloud_configured
+        ? (d.telemetry_state==='ok'||(d.telemetry_idle_s>=0&&d.telemetry_idle_s<120)?readyTag(true,'OK')+' uploading':readyTag(null,'WAIT')+' set up, state: '+esc(d.telemetry_state||'unknown'))
+        : readyTag(null,'OFF')+' not set up, so nothing reaches the web dashboard. This page works without it.');
+ }
+ box.innerHTML=h;
+}
+
+function renderAir(d){
+ var c=$('airCard'), r=$('airRows'); if(!c||!r) return;
+ if(!d||d.air_sensor==null||d.air_temp_c==null){ c.style.display='none'; return; }
+ c.style.display='';
+ function row(a,b){return '<tr><td>'+a+'</td><td style="text-align:right;font-weight:700">'+b+'</td></tr>'}
+ r.innerHTML=row('Air temperature',(+d.air_temp_c).toFixed(1)+' \u00B0C')+
+  row('Relative humidity',(+d.air_rh_pct).toFixed(0)+' %')+
+  (d.air_vpd_kpa!=null?row('Air VPD',(+d.air_vpd_kpa).toFixed(2)+' kPa'):'');
+}
+function trimShow(d){
+ var m=$('trimMsg'); if(!m) return;
+ var pc=+d.trim_pct||0;
+ m.textContent=(Math.abs(pc)<0.0005)?'No trim applied.':
+  'Trim applied: signal '+(pc>=0?'+':'')+pc.toFixed(2)+' %'+(d.ref_ohms>0?' (set with '+ohm(+d.ref_ohms)+')':'')+
+  (d.spread_pct!=null?', scatter while measuring '+(+d.spread_pct).toFixed(2)+' %':'')+'.';
+}
+function trimNow(){
+ var v=parseFloat($('trimOhms').value);
+ if(!(v>0)){toast('Type the value of the resistor on the probes, in ohms.');return}
+ var m=$('trimMsg'); if(m) m.textContent='Measuring\u2026';
+ get('/trim?ohms='+encodeURIComponent(v),function(d){trimShow(d);toast('Trim set.')},
+  function(e){if(m)m.textContent='Not trimmed: '+e+'.';},40000);
+}
+function trimClear(){get('/trim?clear=1',function(d){trimShow(d);toast('Trim removed.')},function(e){toast('Could not remove: '+e)})}
+function restoreFixture(inp){
+ var f=inp.files&&inp.files[0]; if(!f) return;
+ if(!confirm('Replace the stored calibration with this backup?')){ inp.value=''; return; }
+ var r=new FileReader();
+ r.onload=function(){
+  var x=new XMLHttpRequest(); x.open('POST','/fixture_restore',true); x.timeout=20000;
+  x.setRequestHeader('Content-Type','text/plain');
+  x.onload=function(){
+   var d={}; try{d=JSON.parse(x.responseText)}catch(e){}
+   if(x.status>=200&&x.status<300&&d.ok){ toast('Calibration restored: '+d.points+' references.'); loadFixture(); }
+   else toast('Not restored: '+(d.error||('the device replied HTTP '+x.status))+'.');
+  };
+  x.onerror=x.ontimeout=function(){toast('Not restored: the device did not answer.')};
+  x.send(String(r.result));
+  inp.value='';
+ };
+ r.readAsText(f);
 }
 
 /* ---- "Measure now", offered while the instrument is warming up ----------
@@ -2848,9 +3002,11 @@ function tick(){
   });
 
   renderFleet(nodes);
+  renderAir(d);
 
   var n0=nodes[0]||{};
   if(nodes.length){ trendPush(n0); fillFormulas(n0); }
+  renderReady(d);
 
   /* Layer profile. Only the periodic sweep fills these, so they stay blank
      until one has run and the fixture reference exists. */
@@ -3339,6 +3495,7 @@ function saveConfig(){
 /* ---- membrane capacitance: fixture characterisation ---- */
 function fxNum(v,d,suf){ return (v==null)?'&mdash;':((+v).toFixed(d)+(suf||'')); }
 function loadFixture(){
+ get('/trim',trimShow);
  var n=$('fxNode')?($('fxNode').value||0):0;
  get('/fixture_status?node='+encodeURIComponent(n),function(d){
   var st;
@@ -5054,6 +5211,8 @@ void handleConfig() {
   j += ",\"uptime_ms\":" + String(millis());
   j += ",\"ntc_ohm\":";
   j += isfinite(currentNtcOhm) ? String(currentNtcOhm, 0) : String("null");
+  j += ",\"ntc_raw\":" + String((int)currentNtcRaw);
+  j += ",\"ntc_volts\":" + String(currentNtcRaw * (4.096f / 32768.0f), 3);
   j += ",\"changed\":" + String(changed ? "true" : "false");
   j += ",\"sweep_freqs\":[";
   for (uint8_t i = 0; i < SWEEP_FREQ_N; ++i) { if (i) j += ','; j += String(SWEEP_FREQS_HZ[i]); }
@@ -5647,6 +5806,19 @@ void handleLiveData() {
   String json = "{\"ok\":true";
   json += ",\"ads_connected\":" + String(adsConnected ? "true" : "false");
   json += ",\"soil\":" + ((soil >= 0) ? String(soil) : String("null"));
+  json += ",\"air_sensor\":" + String(sht41Present ? "\"sht41\"" : "null");
+  json += ",\"air_temp_c\":" + (sht41Present && isfinite(airTempC) ? String(airTempC, 2) : String("null"));
+  json += ",\"air_rh_pct\":" + (sht41Present && isfinite(airRhPct) ? String(airRhPct, 1) : String("null"));
+  {
+    // Vapour pressure deficit of the air, from the sensor's own two numbers
+    // (Tetens saturation pressure). Not a leaf VPD: that needs leaf temperature.
+    float vpd = NAN;
+    if (sht41Present && isfinite(airTempC) && isfinite(airRhPct)) {
+      const float es = 0.6108f * expf(17.27f * airTempC / (airTempC + 237.3f));
+      vpd = es * (1.0f - airRhPct / 100.0f);
+    }
+    json += ",\"air_vpd_kpa\":" + (isfinite(vpd) ? String(vpd, 2) : String("null"));
+  }
   json += ",\"test_frequency_hz\":" + String(cfgDriveHz);
   json += ",\"drift_ref_node\":" + String(driftRefNode == DRIFT_REF_NONE ? -1 : (int)driftRefNode);
   json += ",\"drift_gain\":" + String(driftGain, 5);
@@ -6778,6 +6950,57 @@ bool  cfgTempSensorFitted = false;
 float currentNtcCandidateC = NAN;   // what the divider says, confirmed or not
 
 float currentNtcOhm   = NAN;     // last computed thermistor resistance
+
+// ---------------------------------------------------------------------
+// SHT41 air temperature and relative humidity, on the shared I2C bus at
+// 0x44. This is the AIR around the plant. It is reported next to the
+// reading and is never used to correct it: the leaf thermistor does that.
+// Every frame is CRC-checked, so a missing or half-connected sensor gives
+// "not present", not a number.
+// ---------------------------------------------------------------------
+#define SHT41_ADDR        0x44
+#define SHT41_PERIOD_MS   5000UL
+float    airTempC      = NAN;
+float    airRhPct      = NAN;
+bool     sht41Present  = false;
+uint32_t sht41LastMs   = 0;
+uint8_t  sht41Misses   = 0;
+
+static uint8_t sht4xCrc(const uint8_t* d) {
+  uint8_t c = 0xFF;
+  for (uint8_t i = 0; i < 2; ++i) {
+    c ^= d[i];
+    for (uint8_t b = 0; b < 8; ++b) c = (c & 0x80) ? (uint8_t)((c << 1) ^ 0x31) : (uint8_t)(c << 1);
+  }
+  return c;
+}
+
+// Caller must hold i2cMutex.
+static void readSht41() {
+  if (sht41LastMs != 0 && (millis() - sht41LastMs) < SHT41_PERIOD_MS) return;
+  sht41LastMs = millis();
+  bool ok = false;
+  Wire.beginTransmission(SHT41_ADDR);
+  Wire.write(0xFD);                               // high-repeatability T + RH
+  if (Wire.endTransmission() == 0) {
+    delay(10);                                    // conversion takes up to 8.3 ms
+    uint8_t b[6];
+    if (Wire.requestFrom((int)SHT41_ADDR, 6) == 6) {
+      for (uint8_t i = 0; i < 6; ++i) b[i] = Wire.read();
+      if (sht4xCrc(b) == b[2] && sht4xCrc(b + 3) == b[5]) {
+        const uint16_t rt = ((uint16_t)b[0] << 8) | b[1];
+        const uint16_t rh = ((uint16_t)b[3] << 8) | b[4];
+        const float t = -45.0f + 175.0f * (float)rt / 65535.0f;
+        float h = -6.0f + 125.0f * (float)rh / 65535.0f;
+        if (h < 0.0f) h = 0.0f;
+        if (h > 100.0f) h = 100.0f;
+        airTempC = t; airRhPct = h; ok = true;
+      }
+    }
+  }
+  if (ok) { sht41Present = true; sht41Misses = 0; }
+  else if (++sht41Misses >= 3) { sht41Present = false; airTempC = NAN; airRhPct = NAN; sht41Misses = 3; }
+}
 int16_t currentNtcRaw = 0;
 
 // Caller must hold i2cMutex and hwMutex.
@@ -7878,7 +8101,7 @@ static uint8_t runDispersionSweep(uint8_t plantIdx, SweepPoint* out) {
     // Interpolate between the two captured references that bracket this
     // reading. Returns -1 outside the captured span rather than
     // extrapolating, which is what produced the 38 % error at 100 k.
-    p.zOhm = fixtureZ(plantIdx, i, p.vppMv);
+    p.zOhm = fixtureZ(plantIdx, i, p.vppMv * trimGain);
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   disableAllDrives();
@@ -8073,7 +8296,28 @@ static bool extractTissueRC(uint8_t plantIdx, const SweepPoint* sw, uint8_t n) {
 }
 
 // ---- fixture (instrument response) persistence -----------------------
+void saveTrim() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_trim", false);
+  prefs.putFloat("g", trimGain);
+  prefs.putFloat("r", trimRefOhms);
+  prefs.end();
+  nvsUnlock();
+}
+static void loadTrim() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_trim", true);
+  trimGain    = prefs.getFloat("g", 1.0f);
+  trimRefOhms = prefs.getFloat("r", 0.0f);
+  prefs.end();
+  nvsUnlock();
+  if (!isfinite(trimGain) || trimGain < TRIM_GAIN_MIN || trimGain > TRIM_GAIN_MAX) trimGain = 1.0f;
+}
+
 static void saveFixture(uint8_t node) {
+  // A trim belongs to the calibration it was measured against. Any change to
+  // the stored references makes it meaningless, so it is dropped.
+  if (trimGain != 1.0f) { trimGain = 1.0f; trimRefOhms = 0.0f; saveTrim(); }
   if (!nvsLock()) return;
   prefs.begin("fixt", false);
   char k[16];
@@ -8237,6 +8481,186 @@ void handleFixtureCapture() {
 
 // Current fixture / membrane state for a node, so the UI can show progress
 // through what is inherently a multi-step, resistor-swapping procedure.
+// Calibration backup. One line per reference: ohms;vpp per frequency;phase
+// per frequency. Plain text so it can be read, kept and diffed.
+// The signal the stored calibration expects for a given resistance, at one
+// sweep frequency. 0 when the resistance is outside the captured span.
+static float fixtureExpectedVpp(uint8_t node, uint8_t fi, float ohms) {
+  if (node >= MAX_PLANTS || fi >= SWEEP_FREQ_COUNT || !(ohms > 0.0f)) return 0.0f;
+  const uint8_t n = fixPtCount[node];
+  for (uint8_t j = 0; j + 1 < n; ++j) {
+    const float Ra = fixPtOhms[node][j],    Rb = fixPtOhms[node][j+1];
+    const float Va = fixPtVpp[node][j][fi], Vb = fixPtVpp[node][j+1][fi];
+    if (!(Va > 0.01f) || !(Vb > Va) || !(Rb > Ra)) continue;
+    if (ohms < Ra || ohms > Rb) continue;
+    const float xa = 1.0f / Ra, xb = 1.0f / Rb;
+    const float ya = 1.0f / Va, yb = 1.0f / Vb;
+    const float y = yb + (ya - yb) * ((1.0f / ohms) - xb) / (xa - xb);
+    return (y > 0.0f && isfinite(y)) ? 1.0f / y : 0.0f;
+  }
+  return 0.0f;
+}
+
+// /trim?ohms=68000   measure the resistor on the probes and set the trim
+// /trim?clear=1      back to no trim
+// /trim              report
+void handleTrim() {
+  sendLocalApiHeaders();
+  const uint8_t node = 0;
+  if (server.hasArg("clear")) {
+    trimGain = 1.0f; trimRefOhms = 0.0f; trimSetAtMs = 0;
+    saveTrim();
+    server.send(200, "application/json", "{\"ok\":true,\"gain\":1.00000,\"trim_pct\":0.000}");
+    return;
+  }
+  if (!server.hasArg("ohms")) {
+    String j = "{\"ok\":true,\"gain\":" + String(trimGain, 5);
+    j += ",\"trim_pct\":" + String((trimGain - 1.0f) * 100.0f, 3);
+    j += ",\"ref_ohms\":" + String(trimRefOhms, 1);
+    j += "}";
+    server.send(200, "application/json", j);
+    return;
+  }
+  const float ohms = server.arg("ohms").toFloat();
+  const int fi = fixtureLiveFreqIndex();
+  if (!fixtureSolved[node] || fi < 0) {
+    server.send(409, "application/json",
+      "{\"ok\":false,\"error\":\"there is no stored calibration to trim against\"}");
+    return;
+  }
+  const float expect = fixtureExpectedVpp(node, (uint8_t)fi, ohms);
+  if (!(expect > 0.0f)) {
+    server.send(422, "application/json",
+      "{\"ok\":false,\"error\":\"that resistance is outside the calibrated range\"}");
+    return;
+  }
+  if (trimRingCount < TRIM_RING_N) {
+    server.send(409, "application/json",
+      "{\"ok\":false,\"error\":\"not enough readings yet, leave the resistor on for 20 seconds and try again\"}");
+    return;
+  }
+  float obs[TRIM_RING_N];
+  for (uint8_t i = 0; i < TRIM_RING_N; ++i) obs[i] = trimRing[i];
+  const uint8_t got = TRIM_RING_N;
+  sortFloatArray(obs, got);
+  const float med = medianFloat(obs, got);
+  // Middle half only, so one disturbed reading does not decide the answer.
+  const float spreadPct = 100.0f * (obs[(got * 3) / 4] - obs[got / 4]) / max(med, 0.001f);
+  if (spreadPct > 0.5f) {
+    server.send(409, "application/json",
+      "{\"ok\":false,\"error\":\"the reading is not steady yet, leave the resistor on for 20 seconds and try again\"}");
+    return;
+  }
+  const float g = expect / med;
+  // A factor this far from 1 is not drift. It is the wrong resistor, a loose
+  // clip, or a value typed wrongly, and scaling every reading by it would
+  // hide the fault.
+  if (!isfinite(g) || g < TRIM_GAIN_MIN || g > TRIM_GAIN_MAX) {
+    String j = "{\"ok\":false,\"error\":\"the signal is " + String((med / expect - 1.0f) * 100.0f, 1) +
+               " % away from what the calibration expects for that resistor, too far to be drift. Check the resistor value and the clips, or recalibrate.\"}";
+    server.send(422, "application/json", j);
+    return;
+  }
+  trimGain = g; trimRefOhms = ohms; trimSetAtMs = millis();
+  saveTrim();
+  String j = "{\"ok\":true,\"gain\":" + String(g, 5);
+  j += ",\"trim_pct\":" + String((g - 1.0f) * 100.0f, 3);
+  j += ",\"ref_ohms\":" + String(ohms, 1);
+  j += ",\"measured_vpp\":" + String(med, 3);
+  j += ",\"expected_vpp\":" + String(expect, 3);
+  j += ",\"samples\":" + String((int)got);
+  j += ",\"spread_pct\":" + String(spreadPct, 3);
+  j += "}";
+  server.send(200, "application/json", j);
+}
+
+void handleFixtureExport() {
+  sendLocalApiHeaders();
+  int node = server.hasArg("node") ? server.arg("node").toInt() : 0;
+  if (node < 0 || node >= MAX_PLANTS) node = 0;
+  String out = "plantae-fixture v1 node=" + String(node) + " freqs=";
+  for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { if (i) out += ","; out += String((unsigned)SWEEP_FREQS_HZ[i]); }
+  out += "\n";
+  for (uint8_t j = 0; j < fixPtCount[node]; ++j) {
+    out += String(fixPtOhms[node][j], 1) + ";";
+    for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { if (i) out += ","; out += String(fixPtVpp[node][j][i], 4); }
+    out += ";";
+    for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { if (i) out += ","; out += String(fixPtPhase[node][j][i], 4); }
+    out += "\n";
+  }
+  server.sendHeader("Content-Disposition", "attachment; filename=plantae-calibration.txt");
+  server.send(200, "text/plain", out);
+}
+
+// Restore a backup made by handleFixtureExport(). Nothing is changed unless
+// the whole file is acceptable: same frequency list, at least two references,
+// resistance and signal both strictly rising. A file that fails any of these
+// came from a different build or a damaged capture, and would silently
+// mis-scale every reading.
+void handleFixtureRestore() {
+  sendLocalApiHeaders();
+  const String body = server.arg("plain");
+  int pos = body.indexOf('\n');
+  if (pos < 0) { server.send(400, "application/json", "{\"ok\":false,\"error\":\"that file is empty\"}"); return; }
+  const String head = body.substring(0, pos);
+  String want = "freqs=";
+  for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { if (i) want += ","; want += String((unsigned)SWEEP_FREQS_HZ[i]); }
+  if (!head.startsWith("plantae-fixture v1 ") || !head.endsWith(want)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"not a Plantae calibration backup for this firmware's frequencies\"}");
+    return;
+  }
+  int node = 0;
+  { int k = head.indexOf("node="); if (k >= 0) node = head.substring(k + 5).toInt(); }
+  if (node < 0 || node >= MAX_PLANTS) node = 0;
+
+  float ro[FIXTURE_MAX_POINTS] = {};
+  float rv[FIXTURE_MAX_POINTS][SWEEP_FREQ_COUNT] = {};
+  float rp[FIXTURE_MAX_POINTS][SWEEP_FREQ_COUNT] = {};
+  uint8_t cnt = 0;
+  bool bad = false;
+  while (pos >= 0 && pos + 1 < (int)body.length() && !bad) {
+    int nl = body.indexOf('\n', pos + 1);
+    String line = (nl < 0) ? body.substring(pos + 1) : body.substring(pos + 1, nl);
+    pos = nl;
+    line.trim();
+    if (!line.length()) continue;
+    if (cnt >= FIXTURE_MAX_POINTS) { bad = true; break; }
+    const int a = line.indexOf(';'), b = line.indexOf(';', a + 1);
+    if (a < 0 || b < 0) { bad = true; break; }
+    ro[cnt] = line.substring(0, a).toFloat();
+    String vs = line.substring(a + 1, b), ps = line.substring(b + 1);
+    for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) {
+      int c = vs.indexOf(',');
+      rv[cnt][i] = (c < 0 ? vs : vs.substring(0, c)).toFloat();
+      vs = (c < 0) ? String("") : vs.substring(c + 1);
+      c = ps.indexOf(',');
+      rp[cnt][i] = (c < 0 ? ps : ps.substring(0, c)).toFloat();
+      ps = (c < 0) ? String("") : ps.substring(c + 1);
+      if (!(rv[cnt][i] > 0.01f) || !isfinite(rv[cnt][i]) || !isfinite(rp[cnt][i])) bad = true;
+    }
+    if (!(ro[cnt] > 0.0f)) bad = true;
+    if (cnt > 0 && (!(ro[cnt] > ro[cnt - 1]) || !(rv[cnt][0] > rv[cnt - 1][0]))) bad = true;
+    ++cnt;
+  }
+  if (bad || cnt < 2) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"the backup is damaged or out of order, so nothing was changed\"}");
+    return;
+  }
+  if (!hwAcquire(4000)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"the instrument was busy; try again in a few seconds\"}");
+    return;
+  }
+  fixPtCount[node] = cnt;
+  for (uint8_t j = 0; j < cnt; ++j) {
+    fixPtOhms[node][j] = ro[j];
+    for (uint8_t i = 0; i < SWEEP_FREQ_COUNT; ++i) { fixPtVpp[node][j][i] = rv[j][i]; fixPtPhase[node][j][i] = rp[j][i]; }
+  }
+  solveFixture(node);
+  hwRelease();
+  saveFixture(node);
+  server.send(200, "application/json", "{\"ok\":true,\"points\":" + String((int)cnt) + "}");
+}
+
 void handleFixtureStatus() {
   sendLocalApiHeaders();
   int node = server.hasArg("node") ? server.arg("node").toInt() : 0;
@@ -11057,7 +11481,12 @@ void hardwareMeasurementTask(void* parameter) {
     // millivolts, because the diagnostics have to show what was actually
     // measured, not what the correction implies.
     if (plantIdx == driftRefNode) driftObserveReference(measuredVpp, qualityPct);
-    const float correctedVpp = driftCorrectVpp(plantIdx, measuredVpp);
+    if (plantIdx == 0 && isfinite(measuredVpp) && measuredVpp > 0.0f) {
+      trimRing[trimRingPos] = measuredVpp;
+      trimRingPos = (uint8_t)((trimRingPos + 1) % TRIM_RING_N);
+      if (trimRingCount < TRIM_RING_N) ++trimRingCount;
+    }
+    const float correctedVpp = driftCorrectVpp(plantIdx, measuredVpp) * trimGain;
 
     float measuredR = resistanceFromPrecisionVpp(plantIdx, correctedVpp);
 
@@ -11313,6 +11742,7 @@ void hardwareMeasurementTask(void* parameter) {
         float tC = 0.0f;
         const bool got = readTemperatureNTC(tC);
         currentNtcCandidateC = got ? tC : NAN;
+        readSht41();
 
         // A manual temperature is an operator statement and outranks the pin.
         if (temperatureSource != "manual") {
@@ -12139,6 +12569,7 @@ void setup() {
   loadPrecisionCalibration();
   for (uint8_t n = 0; n < MAX_PLANTS; ++n) precisionAuditCurve(n);
   loadManualConfig();
+  loadTrim();
   loadDiurnalHistory();
   loadFixtures();
 
@@ -12212,6 +12643,9 @@ void setup() {
   server.on("/drift_baseline", handleDriftBaseline);
   server.on("/fixture_capture", handleFixtureCapture);
   server.on("/fixture_status", handleFixtureStatus);
+  server.on("/fixture_export", handleFixtureExport);
+  server.on("/trim", handleTrim);
+  server.on("/fixture_restore", HTTP_POST, handleFixtureRestore);
   server.on("/sweep_now", handleSweepNow);
   server.on("/observe", handleObserve);
   server.on("/get_precision_cal", handleGetPrecisionCal);
