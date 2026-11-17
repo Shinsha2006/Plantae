@@ -10935,6 +10935,14 @@ void pushTelemetryToSupabase() {
     rows += ",\"ml_ready\":" + String(mlSamples[i] >= ML_MIN_LEARN ? "true" : "false");
     rows += ",\"soil_present\":";
     rows += soilSensorPresent ? "true" : "false";
+    // Air beside the plant, from the SHT41, so the cloud record holds every
+    // measurement the device takes and not only the ones on its own page.
+    if (sht41Present && isfinite(airTempC) && isfinite(airRhPct)) {
+      const float es = 0.6108f * expf(17.27f * airTempC / (airTempC + 237.3f));
+      rows += ",\"air_temp_c\":" + String(airTempC, 2);
+      rows += ",\"air_rh_pct\":" + String(airRhPct, 1);
+      rows += ",\"air_vpd_kpa\":" + String(es * (1.0f - airRhPct / 100.0f), 3);
+    }
     rows += ",\"provenance\":" + provenanceJson(
               i, zValid, zValid && isfinite(snap[i].zComp25), snap[i].uptime);
     rows += "}";
