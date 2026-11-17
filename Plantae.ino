@@ -11419,6 +11419,41 @@ bool executeCloudCommand(const String& command, const String& payload, String& r
     return true;
   }
 
+  // The website's "This plant is healthy now": same rule as the device page,
+  // so it refuses until enough steady readings exist.
+  if (cmd == "set_healthy_ref") {
+    int node = extractJsonScalar(payload, "node").toInt();
+    if (node < 0 || node >= MAX_PLANTS) node = 0;
+    String clr = extractJsonScalar(payload, "clear");
+    if (clr == "true" || clr == "1") {
+      statusRefRaw[node] = 0.0f; statusRefComp[node] = 0.0f;
+      saveStatusRef();
+      result = "healthy level cleared for node " + String(node);
+      return true;
+    }
+    if (statusSmoothN[node] < STATUS_MIN_READINGS || !(statusSmoothRaw[node] > 0.0f)) {
+      result = "not enough steady readings yet";
+      return false;
+    }
+    statusRefRaw[node]  = statusSmoothRaw[node];
+    statusRefComp[node] = (statusCompN[node] >= STATUS_MIN_READINGS) ? statusSmoothComp[node] : 0.0f;
+    saveStatusRef();
+    result = "healthy level " + String(statusRefRaw[node], 0) + " ohm for node " + String(node);
+    return true;
+  }
+
+  // The website's "Soil feels dry / wet": what the grower felt in the pot.
+  if (cmd == "soil_answer") {
+    String st = extractJsonScalar(payload, "state");
+    st.toLowerCase();
+    if (st == "dry")        { soilAnswer = 1; soilAnswerAtMs = millis(); }
+    else if (st == "wet")   { soilAnswer = 2; soilAnswerAtMs = millis(); }
+    else if (st == "clear") { soilAnswer = 0; }
+    else { result = "state must be dry, wet or clear"; return false; }
+    result = "soil=" + st;
+    return true;
+  }
+
   if (cmd == "request_calibration_upload") {
     // Handled by the cloud worker on its next pass; acknowledged here so the
     // command does not sit in the queue being retried.
