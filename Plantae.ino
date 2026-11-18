@@ -1867,6 +1867,43 @@ td:last-child{text-align:right;font-family:var(--mono);font-weight:600;color:var
        opacity:0;transition:opacity .25s;pointer-events:none;z-index:9999;
        box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:calc(100vw - 32px)}
 .toast.on{opacity:1}
+
+/* --- Dashboard look (matches Plantae HUB): deep green ink, white cards,
+   ink buttons and pills, a dark hero card for the answer. -------------- */
+:root{--title:#0b2a1f;--ink:#0b2a1f;--line:#e3e9ef;--ink3:#5b6b7a;--bg:#f6f8fa}
+.ribbon{background:#0b2a1f;color:#a9d4c3}
+.ribbon b{background:rgba(110,231,183,.16);color:#6ee7b7}
+header{background:linear-gradient(var(--bg) 70%,rgba(246,248,250,0))}
+.hd{border-radius:14px;border-color:rgba(15,23,42,.06);box-shadow:0 6px 24px rgba(11,42,31,.06)}
+.hd b{font-weight:800;letter-spacing:-.03em}
+nav button{border-radius:8px;font-weight:600;color:#5b6b7a}
+nav button:hover{color:#0b2a1f;background:rgba(15,23,42,.04)}
+nav button.on{background:#0b2a1f;color:#fff;box-shadow:none}
+h2{font-weight:800;letter-spacing:-.03em}
+.card,.stat,.crop{border-radius:14px;border-color:#e3e9ef;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.eyebrow,.stat .k,.f label,.code .k{text-transform:none;letter-spacing:0;font-size:.8rem;font-weight:600;color:#5b6b7a}
+.btn{border-radius:8px;border-color:#cfd9e2;color:#0b2a1f}
+.btn:hover{border-color:#0b2a1f;color:#0b2a1f}
+.btn.p{background:#0b2a1f;border-color:#0b2a1f;box-shadow:0 8px 22px rgba(11,42,31,.18)}
+.btn.p:hover{background:#12402f;border-color:#12402f}
+.chip.on{background:#0b2a1f;border-color:#0b2a1f;box-shadow:none}
+.stat::before{display:none}
+.stat .v{font-weight:800;font-size:1.85rem;letter-spacing:-.03em}
+.pair{background:#fff;border:1px solid #e3e9ef}
+.bar i{background:#0b2a1f}
+#stCard{border:0;border-radius:20px;padding:26px 28px;color:#d8f3e7;
+ background:radial-gradient(700px 300px at 100% 0%,rgba(52,211,153,.22),transparent 60%),
+  radial-gradient(500px 260px at 0% 100%,rgba(56,189,248,.16),transparent 60%),#0b2a1f;
+ box-shadow:0 18px 44px rgba(11,42,31,.22)}
+#stCard .eyebrow{color:#9cc9b6}
+#stCard .note,#stCard .note b{color:#a9d4c3}
+#stCard .staction{color:#fff;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:10px;padding:10px 14px;display:inline-block}
+#stCard .staction:empty{display:none}
+#stCard .stword{font-size:clamp(2.2rem,8vw,3.4rem);font-weight:800;letter-spacing:-.035em;line-height:1.02}
+#stCard .stword.good{color:#6ee7b7}#stCard .stword.warn{color:#fdba74}#stCard .stword.bad{color:#fca5a5}#stCard .stword.idle{color:#e6fff4}
+#stCard .btn{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18);color:#fff}
+#stCard .btn:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.3)}
+#stCard .btn.p{background:#d9f5e8;border-color:#d9f5e8;color:#0b2a1f;box-shadow:none}
 </style>
 </head>
 <body>
