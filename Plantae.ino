@@ -889,8 +889,32 @@ uint32_t soilAnswerAtMs   = 0;
 static inline bool soilAnswerFresh() {
   return soilAnswer != 0 && (millis() - soilAnswerAtMs) < SOIL_ANSWER_VALID_MS;
 }
+// Median of the last MED_N valid readings per channel. Stored next to every
+// raw reading, never instead of it: one-off jumps of 15-25 % (the plant sits
+// where the calibration curve is flattest) vanish from the median while the
+// raw value stays available for anyone who wants it.
+#define MED_N 10
+float   medRing[MAX_PLANTS][MED_N] = {};
+uint8_t medCount[MAX_PLANTS] = {};
+uint8_t medPos[MAX_PLANTS] = {};
+float medianOfLast(uint8_t idx) {
+  if (idx >= MAX_PLANTS || medCount[idx] < 5) return NAN;   // too few to mean anything
+  float t[MED_N];
+  const uint8_t n = medCount[idx];
+  for (uint8_t k = 0; k < n; ++k) t[k] = medRing[idx][k];
+  for (uint8_t a = 1; a < n; ++a) {                         // insertion sort, n <= 10
+    float v = t[a]; int b = a - 1;
+    while (b >= 0 && t[b] > v) { t[b + 1] = t[b]; --b; }
+    t[b + 1] = v;
+  }
+  return (n & 1) ? t[n / 2] : 0.5f * (t[n / 2 - 1] + t[n / 2]);
+}
+
 static void statusObserve(uint8_t idx, float z, float zComp) {
   if (idx >= MAX_PLANTS || !isfinite(z) || z <= 0.0f) return;
+  medRing[idx][medPos[idx]] = z;
+  medPos[idx] = (medPos[idx] + 1) % MED_N;
+  if (medCount[idx] < MED_N) medCount[idx]++;
   if (statusSmoothN[idx] == 0) statusSmoothRaw[idx] = z;
   else statusSmoothRaw[idx] += STATUS_SMOOTH_ALPHA * (z - statusSmoothRaw[idx]);
   if (statusSmoothN[idx] < 0xFFFFFFFFUL) statusSmoothN[idx]++;
@@ -10935,6 +10959,20 @@ void pushTelemetryToSupabase() {
     rows += ",\"ml_ready\":" + String(mlSamples[i] >= ML_MIN_LEARN ? "true" : "false");
     rows += ",\"soil_present\":";
     rows += soilSensorPresent ? "true" : "false";
+    {
+      // Median of the last 10 readings, and whether this reading lies outside
+      // the span of the calibration resistors (extrapolated, less precise).
+      const float med = medianOfLast(i);
+      rows += ",\"z_median10\":" + (isfinite(med) ? String(med, 1) : String("null"));
+      rows += ",\"z_median_n\":" + String((int)medCount[i]);
+      float vLo = 0, vHi = 0, rLo = 0, rHi = 0;
+      if (zValid && fixtureLiveSpan(i, vLo, vHi, rLo, rHi)) {
+        const bool out = snap[i].z > rHi || snap[i].z < rLo;
+        rows += ",\"out_of_cal\":" + String(out ? "true" : "false");
+        rows += ",\"cal_min_ohm\":" + String(rLo, 0);
+        rows += ",\"cal_max_ohm\":" + String(rHi, 0);
+      }
+    }
     // Air beside the plant, from the SHT41, so the cloud record holds every
     // measurement the device takes and not only the ones on its own page.
     if (sht41Present && isfinite(airTempC) && isfinite(airRhPct)) {
