@@ -910,11 +910,84 @@ float medianOfLast(uint8_t idx) {
   return (n & 1) ? t[n / 2] : 0.5f * (t[n / 2 - 1] + t[n / 2]);
 }
 
+
+// ---------------------------------------------------------------------------
+// On-device anomaly model ("Plantae AI").
+// It learns, on the chip, what THIS plant normally reads at each hour of the
+// local day: for every hour it keeps a running mean and variance of
+//   x  = ln(median resistance)              (level)
+//   dx = ln(median now / median 30 min ago)  (how fast it is moving)
+// sampled once every 5 minutes. The score is how many standard deviations the
+// current sample sits from what it learned for this hour:
+//   score = sqrt((zx^2 + zdx^2) / 2)
+// It reports nothing until each hour has at least AI_MIN_N samples (about
+// three days), it never learns from a sample it already scores as unusual,
+// and it slowly forgets (n capped at AI_CAP) so it follows seasonal change.
+// Nothing is pre-trained: everything it knows came from this plant.
+#define AI_MIN_N   30
+#define AI_CAP     300.0f
+#define AI_STEP_MS 300000UL
+struct AiHour { float n, mx, m2x, md, m2d; };
+AiHour  aiModel[MAX_PLANTS][24] = {};
+float   aiHist[MAX_PLANTS][7] = {};          // medians, 5 min apart
+uint8_t aiHistN[MAX_PLANTS] = {};
+uint32_t aiLastMs[MAX_PLANTS] = {};
+float   aiScore[MAX_PLANTS] = {NAN, NAN, NAN, NAN};
+int8_t  aiHourNow[MAX_PLANTS] = {};
+volatile bool aiDirty = false;
+
+static int aiLocalHour() {
+  time_t t = time(nullptr);
+  if (t < 1700000000) return -1;               // clock not set yet
+  return (int)(((t + 8 * 3600) / 3600) % 24);  // Philippines, UTC+8
+}
+static void aiAddSample(float *hv, float x, float d) {   // hv = &AiHour (float fields)
+  AiHour &h = *reinterpret_cast<AiHour *>(hv);
+  if (h.n >= AI_CAP) {                         // forget slowly
+    const float k = (AI_CAP - 1.0f) / h.n;
+    h.m2x *= k; h.m2d *= k; h.n = AI_CAP - 1.0f;
+  }
+  h.n += 1.0f;
+  float dx = x - h.mx; h.mx += dx / h.n; h.m2x += dx * (x - h.mx);
+  float dd = d - h.md; h.md += dd / h.n; h.m2d += dd * (d - h.md);
+}
+static int aiReadyHours(uint8_t idx) {
+  int c = 0;
+  for (int h = 0; h < 24; ++h) if (aiModel[idx][h].n >= AI_MIN_N) c++;
+  return c;
+}
+static void aiObserve(uint8_t idx) {
+  if (idx >= MAX_PLANTS) return;
+  const uint32_t now = millis();
+  if (aiHistN[idx] && now - aiLastMs[idx] < AI_STEP_MS) return;
+  const float med = medianOfLast(idx);
+  const int hr = aiLocalHour();
+  if (!isfinite(med) || med <= 0.0f || hr < 0) return;
+  aiLastMs[idx] = now;
+  for (int k = 6; k > 0; --k) aiHist[idx][k] = aiHist[idx][k - 1];
+  aiHist[idx][0] = med;
+  if (aiHistN[idx] < 7) aiHistN[idx]++;
+  aiHourNow[idx] = (int8_t)hr;
+  if (aiHistN[idx] < 7) { aiScore[idx] = NAN; return; }   // need 30 min of history
+  const float x = logf(med), d = logf(med / aiHist[idx][6]);
+  AiHour &h = aiModel[idx][hr];
+  float score = NAN;
+  if (h.n >= AI_MIN_N) {
+    const float sx = fmaxf(sqrtf(h.m2x / (h.n - 1.0f)), 0.01f);
+    const float sd = fmaxf(sqrtf(h.m2d / (h.n - 1.0f)), 0.005f);
+    const float zx = (x - h.mx) / sx, zd = (d - h.md) / sd;
+    score = sqrtf(0.5f * (zx * zx + zd * zd));
+  }
+  aiScore[idx] = score;
+  if (!(isfinite(score) && score > 4.0f)) { aiAddSample(&h.n, x, d); aiDirty = true; }
+}
+
 static void statusObserve(uint8_t idx, float z, float zComp) {
   if (idx >= MAX_PLANTS || !isfinite(z) || z <= 0.0f) return;
   medRing[idx][medPos[idx]] = z;
   medPos[idx] = (medPos[idx] + 1) % MED_N;
   if (medCount[idx] < MED_N) medCount[idx]++;
+  aiObserve(idx);
   if (statusSmoothN[idx] == 0) statusSmoothRaw[idx] = z;
   else statusSmoothRaw[idx] += STATUS_SMOOTH_ALPHA * (z - statusSmoothRaw[idx]);
   if (statusSmoothN[idx] < 0xFFFFFFFFUL) statusSmoothN[idx]++;
@@ -9505,6 +9578,37 @@ static void saveStatusRef() {
   prefs.end();
   nvsUnlock();
 }
+// The learned model survives restarts: saved at most once an hour.
+static uint32_t aiSavedMs = 0;
+static void aiMaybeSave(bool force = false) {
+  if (!aiDirty || (!force && aiSavedMs && millis() - aiSavedMs < 3600000UL)) return;
+  if (!nvsLock()) return;
+  prefs.begin("plantae_ai", false);
+  for (uint8_t i = 0; i < MAX_PLANTS; ++i) {
+    char k[8]; snprintf(k, sizeof(k), "m%u", i);
+    prefs.putBytes(k, aiModel[i], sizeof(aiModel[i]));
+  }
+  prefs.end();
+  nvsUnlock();
+  aiDirty = false; aiSavedMs = millis();
+}
+static void aiLoad() {
+  if (!nvsLock()) return;
+  prefs.begin("plantae_ai", true);
+  for (uint8_t i = 0; i < MAX_PLANTS; ++i) {
+    char k[8]; snprintf(k, sizeof(k), "m%u", i);
+    if (prefs.getBytesLength(k) == sizeof(aiModel[i])) prefs.getBytes(k, aiModel[i], sizeof(aiModel[i]));
+  }
+  prefs.end();
+  nvsUnlock();
+}
+static void aiReset(uint8_t idx) {
+  if (idx >= MAX_PLANTS) return;
+  memset(aiModel[idx], 0, sizeof(aiModel[idx]));
+  aiHistN[idx] = 0; aiScore[idx] = NAN; aiDirty = true;
+  aiMaybeSave(true);
+}
+
 static void loadStatusRef() {
   if (!nvsLock()) return;
   prefs.begin("plantae_ref", true);
@@ -10965,6 +11069,11 @@ void pushTelemetryToSupabase() {
       const float med = medianOfLast(i);
       rows += ",\"z_median10\":" + (isfinite(med) ? String(med, 1) : String("null"));
       rows += ",\"z_median_n\":" + String((int)medCount[i]);
+      // On-device AI: unusual-reading score (null while still learning).
+      rows += ",\"ai_score\":" + (isfinite(aiScore[i]) ? String(aiScore[i], 2) : String("null"));
+      rows += ",\"ai_hours_ready\":" + String(aiReadyHours(i));
+      rows += ",\"ai_hour_n\":" + String((int)aiModel[i][(uint8_t)aiHourNow[i] % 24].n);
+      aiMaybeSave();
       float vLo = 0, vHi = 0, rLo = 0, rHi = 0;
       if (zValid && fixtureLiveSpan(i, vLo, vHi, rLo, rHi)) {
         const bool out = snap[i].z > rHi || snap[i].z < rLo;
@@ -11459,6 +11568,15 @@ bool executeCloudCommand(const String& command, const String& payload, String& r
 
   // The website's "This plant is healthy now": same rule as the device page,
   // so it refuses until enough steady readings exist.
+  // Forget what the on-device AI learned (new plant, clips moved for good).
+  if (cmd == "ai_reset") {
+    int node = extractJsonScalar(payload, "node").toInt();
+    if (node < 0 || node >= MAX_PLANTS) node = 0;
+    aiReset((uint8_t)node);
+    result = "AI model cleared for node " + String(node);
+    return true;
+  }
+
   if (cmd == "set_healthy_ref") {
     int node = extractJsonScalar(payload, "node").toInt();
     if (node < 0 || node >= MAX_PLANTS) node = 0;
@@ -13088,6 +13206,7 @@ void setup() {
   loadManualConfig();
   loadTrim();
   loadStatusRef();
+  aiLoad();
   loadPump();
   loadDiurnalHistory();
   loadFixtures();
