@@ -1985,6 +1985,11 @@ h2{font-weight:800;letter-spacing:-.03em}
         <div class="v" id="tok">&mdash;</div>
         <div class="a"><button class="btn" onclick="copy('tok',this)" id="tokBtn">Copy</button></div>
       </div>
+      <div class="code" id="pinBox" hidden>
+        <div class="k">Device PIN</div>
+        <div class="v" id="pinV">&mdash;</div>
+        <p class="note" style="margin-top:6px">Needed to change settings when this page is opened from your home Wi-Fi, and for wireless firmware updates. This device's own Wi-Fi password is <b id="apPw">&mdash;</b>. Write both down.</p>
+      </div>
       <div class="msg warn" id="tokWarn">
         Token hidden. Join the <b>Plantae-Hub</b> Wi-Fi access point and open
         <b>http://192.168.4.1</b> to reveal it. It is only shown on the device's own network.
@@ -2717,9 +2722,17 @@ function copyBoth(btn){
 /* err() is handed the SERVER's own explanation when there is one. Every
    failure used to collapse into one canned "engine was busy" line, which sent
    people hunting for wiring faults that were never there. */
-function get(u,cb,err,tmo){
- var x=new XMLHttpRequest();x.open('GET',u,true);x.timeout=tmo||9000;
+/* Device PIN: sent as a header on every request. Kept in this browser after
+   it is typed once; asked for again only if the device refuses it. */
+function pinGet(){try{return localStorage.getItem('plantae_pin')||''}catch(e){return ''}}
+function pinHdr(x){var p=pinGet();if(p)x.setRequestHeader('X-Plantae-Pin',p)}
+function pinAsk(){var p=prompt('Enter the 6-digit device PIN. It is shown on the Pairing tab when you are connected to the device\'s own Wi-Fi, and printed on the USB console at start-up.');
+ if(!p)return false;p=p.replace(/\D/g,'');if(p.length!==6){alert('The PIN has 6 digits.');return false}
+ try{localStorage.setItem('plantae_pin',p)}catch(e){}return true}
+function get(u,cb,err,tmo,_r){
+ var x=new XMLHttpRequest();x.open('GET',u,true);x.timeout=tmo||9000;pinHdr(x);
  x.onload=function(){
+  if(x.status===401&&!_r){if(pinAsk())return get(u,cb,err,tmo,1);if(err)err('PIN needed');return}
   if(x.status>=200&&x.status<300){try{cb(JSON.parse(x.responseText))}catch(e){if(err)err('the device sent a reply this page could not read')}}
   else{var m='';try{m=(JSON.parse(x.responseText)||{}).error||''}catch(e){}
        if(err)err(m||('the device replied HTTP '+x.status))}};
@@ -2727,9 +2740,10 @@ function get(u,cb,err,tmo){
  x.onerror=function(){if(err)err('the connection to the device dropped')};
  x.send();
 }
-function post(u,cb,err){
- var x=new XMLHttpRequest();x.open('POST',u,true);x.timeout=45000;
+function post(u,cb,err,_r){
+ var x=new XMLHttpRequest();x.open('POST',u,true);x.timeout=45000;pinHdr(x);
  x.onload=function(){var d=null;try{d=JSON.parse(x.responseText)}catch(e){}
+  if(x.status===401&&!_r){if(pinAsk())return post(u,cb,err,1);if(err)err(d,401);return}
   if(x.status>=200&&x.status<300)cb(d||{});else if(err)err(d,x.status)};
  x.onerror=x.ontimeout=function(){if(err)err(null,'network')};x.send();
 }
@@ -3005,7 +3019,7 @@ function restoreFixture(inp){
  if(!confirm('Replace the stored calibration with this backup?')){ inp.value=''; return; }
  var r=new FileReader();
  r.onload=function(){
-  var x=new XMLHttpRequest(); x.open('POST','/fixture_restore',true); x.timeout=20000;
+  var x=new XMLHttpRequest(); x.open('POST','/fixture_restore',true); x.timeout=20000; pinHdr(x);
   x.setRequestHeader('Content-Type','text/plain');
   x.onload=function(){
    var d={}; try{d=JSON.parse(x.responseText)}catch(e){}
@@ -3331,6 +3345,8 @@ function loadSettings(){
   $('tok').className='v'+(d.c_tok_revealed?'':' masked');
   $('tokWarn').className='msg warn'+(d.c_tok_revealed?'':' on');
   $('tokBtn').disabled=!d.c_tok_revealed;
+  if(d.pin){try{localStorage.setItem('plantae_pin',d.pin)}catch(e){}
+   var pe=$('pinBox');if(pe){pe.hidden=false;$('pinV').textContent=d.pin;$('apPw').textContent='Plantae-'+d.pin}}
   if($('ssid').value==='')$('ssid').value=d.ssid||'';
   $('pass').placeholder=d.has_pass?'Saved — leave blank to keep':'Wi-Fi password';
   $('keyState').textContent=d.cloud_configured?'A Supabase key is saved on this device.':'No Supabase key saved — readings stay on the device.';
@@ -3581,7 +3597,7 @@ function assign(node,id){
   cfg.push({id:i,name:cc?cc.n:('Node '+(i+1)),variety:cc?cc.s:'Unassigned',
             min:800,max:130000});
  }
- var x=new XMLHttpRequest();x.open('POST','/save_nodes',true);
+ var x=new XMLHttpRequest();x.open('POST','/save_nodes',true);pinHdr(x);
  x.setRequestHeader('Content-Type','application/json');
  x.onload=function(){toast(c.n+' assigned to node '+(node+1)+'.')};
  x.onerror=function(){toast('Saved locally; device did not confirm.')};
@@ -3960,6 +3976,52 @@ bool requestIsFromSoftAP() {
   const IPAddress peer = server.client().remoteIP();
   const IPAddress apIp = WiFi.softAPIP();
   return peer[0] == apIp[0] && peer[1] == apIp[1] && peer[2] == apIp[2];
+}
+
+// Device PIN. Until 20 Nov 2026 every local endpoint was open to anyone on
+// the same Wi-Fi: at a venue that is everyone, and they could clear the
+// calibration, change Wi-Fi, run the pump or (OTA had no password) flash new
+// firmware. Now a 6-digit PIN, made once from the hardware RNG and kept in
+// NVS, guards every action that changes something, the OTA upload, and the
+// device's own access point (password "Plantae-<PIN>").
+// Clients on that access point are trusted without the PIN: reaching it
+// already needed the PIN. Reading values stays open on the LAN.
+bool nvsLock(uint32_t waitMs);   // defined below
+void nvsUnlock();
+String adminPin = "";
+String apPassword = "";
+void loadOrCreateAdminPin() {
+  if (nvsLock(400)) {
+    prefs.begin("plantae_sys", false);
+    adminPin = prefs.getString("pin", "");
+    if (adminPin.length() != 6) {
+      char b[8];
+      snprintf(b, sizeof(b), "%06lu", (unsigned long)(esp_random() % 1000000UL));
+      adminPin = b;
+      prefs.putString("pin", adminPin);
+    }
+    prefs.end();
+    nvsUnlock();
+  }
+  if (adminPin.length() != 6) adminPin = "000000";   // NVS failed: still not open
+  apPassword = String("Plantae-") + adminPin;
+}
+static bool pinMatches(const String& given) {
+  if (given.length() != adminPin.length() || adminPin.length() == 0) return false;
+  uint8_t diff = 0;                                   // constant time
+  for (size_t i = 0; i < given.length(); ++i) diff |= (uint8_t)(given[i] ^ adminPin[i]);
+  return diff == 0;
+}
+bool pinGateOk() {
+  if (requestIsFromSoftAP()) return true;
+  // Header only: a custom header forces a CORS preflight, which this server
+  // never grants, so a web page on another site cannot send it from your browser.
+  return pinMatches(server.header("X-Plantae-Pin"));
+}
+void sendPinRequired() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(401, "application/json",
+              "{\"ok\":false,\"pin_required\":true,\"error\":\"Enter the device PIN to change settings.\"}");
 }
 
 // -------------------------------------------------------------
@@ -4995,6 +5057,7 @@ void handleGetSettings() {
   if (revealToken) {
     json += ",\"c_tok\":\"" + jsonEscape(String(cloudToken)) + "\"";
     json += ",\"c_tok_revealed\":true";
+    json += ",\"pin\":\"" + adminPin + "\"";
   } else {
     json += ",\"c_tok\":\"" + jsonEscape(maskedCloudToken()) + "\"";
     json += ",\"c_tok_revealed\":false";
@@ -13240,7 +13303,10 @@ void setup() {
   WiFi.setSleep(false);
   WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  loadOrCreateAdminPin();
+  Serial.print(F("[security] device PIN ")); Serial.print(adminPin);
+  Serial.print(F("  access point password ")); Serial.println(apPassword);
+  WiFi.softAP(AP_SSID, apPassword.c_str());
 
   captiveDns.setErrorReplyCode(DNSReplyCode::NoError);
   captiveDns.setTTL(30);
@@ -13327,7 +13393,7 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/logo", handleLogo);
   server.on("/selftest", handleSelfTest);
-  server.on("/save_logo", HTTP_POST, handleSaveLogo);
+  server.on("/save_logo", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleSaveLogo(); });
   server.on("/data", handleData);
   server.on("/live", handleLiveData);
   server.on("/health", [](){
@@ -13379,30 +13445,30 @@ void setup() {
     server.send(200, "application/json", j);
   });
   server.on("/get_nodes", handleGetNodes);
-  server.on("/save_nodes", HTTP_POST, handleSaveNodes);
+  server.on("/save_nodes", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleSaveNodes(); });
   server.on("/get_settings", handleGetSettings);
-  server.on("/save_settings", HTTP_POST, handleSaveSettings);
-  server.on("/config", handleConfig);
-  server.on("/drift_baseline", handleDriftBaseline);
-  server.on("/fixture_capture", handleFixtureCapture);
+  server.on("/save_settings", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleSaveSettings(); });
+  server.on("/config", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handleConfig(); });
+  server.on("/drift_baseline", [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleDriftBaseline(); });
+  server.on("/fixture_capture", [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleFixtureCapture(); });
   server.on("/fixture_status", handleFixtureStatus);
   server.on("/fixture_export", handleFixtureExport);
-  server.on("/trim", handleTrim);
-  server.on("/plant_ref", handlePlantRef);
-  server.on("/pump", handlePump);
-  server.on("/soil_check", handleSoilCheck);
-  server.on("/fixture_restore", HTTP_POST, handleFixtureRestore);
-  server.on("/sweep_now", handleSweepNow);
-  server.on("/observe", handleObserve);
+  server.on("/trim", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handleTrim(); });
+  server.on("/plant_ref", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handlePlantRef(); });
+  server.on("/pump", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handlePump(); });
+  server.on("/soil_check", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handleSoilCheck(); });
+  server.on("/fixture_restore", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleFixtureRestore(); });
+  server.on("/sweep_now", [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleSweepNow(); });
+  server.on("/observe", [](){ if ((server.method() != HTTP_GET || server.args() > 0) && !pinGateOk()) { sendPinRequired(); return; } handleObserve(); });
   server.on("/get_precision_cal", handleGetPrecisionCal);
-  server.on("/capture_precision_cal", HTTP_POST, handleCapturePrecisionCal);
-  server.on("/clear_precision_cal", HTTP_POST, handleClearPrecisionCal);
+  server.on("/capture_precision_cal", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleCapturePrecisionCal(); });
+  server.on("/clear_precision_cal", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleClearPrecisionCal(); });
   server.on("/download_log", handleDownloadFlashLog);
-  server.on("/clear_flash_log", HTTP_POST, handleClearFlashLog);
+  server.on("/clear_flash_log", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleClearFlashLog(); });
   server.on("/wifi_status", handleWiFiStatus);
   server.on("/wifi_scan", handleWiFiScan);
-  server.on("/wifi_connect", HTTP_POST, handleWiFiConnect);
-  server.on("/cloud_pull", handleCloudPull);
+  server.on("/wifi_connect", HTTP_POST, [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleWiFiConnect(); });
+  server.on("/cloud_pull", [](){ if (!pinGateOk()) { sendPinRequired(); return; } handleCloudPull(); });
   // Front-end signal check. Measures with the excitation OFF and then ON and
   // reports both. If the two are the same, the drive is not reaching the
   // amplifier and no amount of calibration will help -- this is the single
@@ -13532,6 +13598,10 @@ void setup() {
     server.send(200, "application/json", j);
   });
   server.onNotFound(handleCaptiveOrNotFound);
+  {
+    static const char* hdrs[] = { "X-Plantae-Pin" };
+    server.collectHeaders(hdrs, 1);
+  }
   server.begin();
 
 
@@ -13563,6 +13633,7 @@ void setup() {
   );
 
   ArduinoOTA.setHostname("Plantae-Hub");
+  ArduinoOTA.setPassword(adminPin.c_str());
   ArduinoOTA.begin();
 
   xTaskCreatePinnedToCore(
