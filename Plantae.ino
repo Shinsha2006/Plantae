@@ -104,9 +104,9 @@ unsigned long lastHeartbeatAt = 0;
 //
 // A drift study does not need 3-second resolution -- the analysis works on
 // per-minute means. 60 s gives ~20,000 rows over 14 days, about 5 MB.
-#define CLOUD_PUSH_MIN_S   2UL
+#define CLOUD_PUSH_MIN_S   5UL
 #define CLOUD_PUSH_MAX_S   3600UL
-unsigned long cloudPushIntervalMs = 2000UL;   // runtime, NVS-persisted
+unsigned long cloudPushIntervalMs = 10000UL;   // runtime, NVS-persisted
 const unsigned long CLOUD_PULL_INTERVAL_MS = 30000UL;
 const unsigned long CLOUD_COMMAND_INTERVAL_MS = 5000UL;
 const unsigned long WIFI_RETRY_INTERVAL_MS = 10000UL;
@@ -11162,12 +11162,20 @@ void pushTelemetryToSupabase() {
     rows += ",\"resolve_method\":\"" + String(snap[i].resolveMethod) + "\"";
     // Calibration-fit diagnostics ride in the schema's `extra` jsonb column,
     // so no migration is needed to start recording them.
-    rows += ",\"extra\":{\"cal_model\":\"" + String(precisionModelName(precisionModelKind[i])) + "\"";
+    // The diagnostic part of `extra` (trends, diagnosis, novelty, provenance)
+    // is about 1 kB and changes slowly, so it goes up once a minute per
+    // channel; rows in between carry only what the dashboard reads live.
+    static uint32_t lastFullExtraMs[MAX_PLANTS] = {};
+    const bool fullExtra = lastFullExtraMs[i] == 0 || (millis() - lastFullExtraMs[i]) >= 60000UL;
+    if (fullExtra) lastFullExtraMs[i] = millis();
+    rows += ",\"extra\":{\"full\":" + String(fullExtra ? "true" : "false");
+    rows += ",\"cal_model\":\"" + String(precisionModelName(precisionModelKind[i])) + "\"";
     rows += ",\"cal_points\":" + String(precisionModelPoints[i]);
     rows += ",\"cal_rms_pct\":";
     rows += isfinite(precisionModelRmsPct[i]) ? String(precisionModelRmsPct[i], 2) : String("null");
     // Per-plant trend fields. These are what the crop thresholds are scored
     // against -- absolute ohms are not comparable between plants.
+    if (fullExtra) {
     rows += ",\"baseline_ohm\":";
     rows += (baselineZ[i] > 0.0f) ? String(baselineZ[i], 1) : String("null");
     rows += ",\"baseline_samples\":" + String(baselineCount[i]);
@@ -11176,14 +11184,16 @@ void pushTelemetryToSupabase() {
     rows += ",\"diurnal_amp_pct\":";
     rows += (diurnalAmpPct[i] > 0.0f) ? String(diurnalAmpPct[i], 2) : String("null");
     rows += plantTrendsJson(i);
+    }
     // The device already decides what it thinks is wrong, using features the
     // cloud never sees. Sending only the raw numbers meant the dashboard had
     // to guess at a verdict from absolute ohms -- which is the one metric the
     // drift and the weather damage most. Send the verdict itself.
-    rows += ",\"diagnosis\":\"" + String(dxName(plantDx[i])) + "\"";
+    if (fullExtra) rows += ",\"diagnosis\":\"" + String(dxName(plantDx[i])) + "\"";
     // The plain-word status, exactly as the device page shows it, so the
     // website repeats the device's verdict and never works out its own.
     rows += ",\"status\":" + plainStatusJson(i, snap[i].z);
+    if (fullExtra) {
     rows += ",\"diagnosis_conf_pct\":";
     rows += isfinite(plantDxConf[i]) ? String(plantDxConf[i], 1) : String("null");
     rows += ",\"novelty\":";
@@ -11192,6 +11202,7 @@ void pushTelemetryToSupabase() {
     rows += ",\"ml_ready\":" + String(mlSamples[i] >= ML_MIN_LEARN ? "true" : "false");
     rows += ",\"soil_present\":";
     rows += soilSensorPresent ? "true" : "false";
+    }
     {
       // Median of the last 10 readings, and whether this reading lies outside
       // the span of the calibration resistors (extrapolated, less precise).
@@ -11219,8 +11230,9 @@ void pushTelemetryToSupabase() {
       rows += ",\"air_rh_pct\":" + String(airRhPct, 1);
       rows += ",\"air_vpd_kpa\":" + String(es * (1.0f - airRhPct / 100.0f), 3);
     }
-    rows += ",\"provenance\":" + provenanceJson(
-              i, zValid, zValid && isfinite(snap[i].zComp25), snap[i].uptime);
+    if (fullExtra)
+      rows += ",\"provenance\":" + provenanceJson(
+                i, zValid, zValid && isfinite(snap[i].zComp25), snap[i].uptime);
     rows += "}";
     rows += ",\"adc_saturated\":";
     rows += snap[i].saturated ? "true" : "false";
@@ -13329,7 +13341,13 @@ void setup() {
   if (nvsLock()) {
     prefs.begin("plantae_sys", true);
     flashLogIntervalMs = prefs.getULong("flash_int", 10000);
-    cloudPushIntervalMs = prefs.getULong("push_int", 2000UL);
+    cloudPushIntervalMs = prefs.getULong("push_int", 10000UL);
+    // One-time move off the old 2 s default stored in NVS (20 Nov 2026).
+    if (!prefs.getBool("push_v2", false)) {
+      if (cloudPushIntervalMs < 10000UL) cloudPushIntervalMs = 10000UL;
+      prefs.putULong("push_int", cloudPushIntervalMs);
+      prefs.putBool("push_v2", true);
+    }
     ewmaAlpha = prefs.getFloat("alpha", 0.15f);
     soilDryRaw = prefs.getInt("soil_dry", 18500);
     soilWetRaw = prefs.getInt("soil_wet", 8200);
