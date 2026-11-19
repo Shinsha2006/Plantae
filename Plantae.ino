@@ -13710,8 +13710,16 @@ void loop() {
     // Journal EVERY node, not just whichever happened to be active. On a field
     // device the stored record is the deliverable, so a node must not go
     // unlogged simply because the round-robin was elsewhere at this tick.
-    for (uint8_t jn = 0; jn < min<uint8_t>(numActivePlants, MAX_PLANTS); ++jn) {
-      journalAppend(jn);
+    // Only while live uploads are not getting through. Journaling while
+    // online re-sent every reading a second time (20 Nov 2026: 48,844
+    // duplicates, drawn at their arrival time). Live upload counts as working
+    // if one succeeded within three push intervals plus 30 s.
+    const bool liveUploadsWorking = cloudSync && lastTelemetrySuccessAt != 0 &&
+        (millis() - lastTelemetrySuccessAt) < (3UL * cloudPushIntervalMs + 30000UL);
+    if (!liveUploadsWorking) {
+      for (uint8_t jn = 0; jn < min<uint8_t>(numActivePlants, MAX_PLANTS); ++jn) {
+        journalAppend(jn);
+      }
     }
 
     uint8_t logPlant = activePlantIndex;
