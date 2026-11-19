@@ -19,3 +19,4 @@
 - [Plantae: instrument stability](plantae-instrument-stability.md) — measured from 8 days of real logs: sigma_r is 0.61 % not 1.72 %, and the instrument drifts 1.8 % an hour on a dead load.
 - [Plantae: AFE supply violation](plantae-afe-supply-violation.md) — the AD620 runs below its minimum supply with REF under its own output floor; every reading has been a clipped waveform.
 - [Plantae: PCB](plantae-pcb.md) — the AFE board is script-generated; regenerate before routing, and one mux dimension is still unverified.
+- [Electrodes are needles](plantae-electrodes-needles.md) — pierced needles, not clips; 220k ref added 18 Nov

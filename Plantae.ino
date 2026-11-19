@@ -1578,6 +1578,29 @@ uint32_t precisionLastDurationMs[MAX_PLANTS] = {};
 int16_t precisionLastRawVppCounts[MAX_PLANTS] = {};
 float precisionLastLowMv[MAX_PLANTS] = {};
 float precisionLastHighMv[MAX_PLANTS] = {};
+
+// Electrode DC. Two metal needles in wet tissue form a small cell; its steady
+// voltage is amplified with the signal and can pin the AD620 output near a
+// rail (measured 18-20 Nov 2026: about 1.45 V above mid-rail, no swing at all,
+// every reading rejected for a day). dcMv is A0 minus the mid-rail, so the
+// centre of the last waveform is the offset at the amplifier output.
+#define AFE_DC_SATURATION_MV 900.0f
+static bool afeElectrodeDc(uint8_t i, float &offMv) {
+  offMv = NAN;
+  if (i >= MAX_PLANTS) return false;
+  const float lo = precisionLastLowMv[i], hi = precisionLastHighMv[i];
+  if (!isfinite(lo) || !isfinite(hi) || (lo == 0.0f && hi == 0.0f)) return false;
+  offMv = 0.5f * (lo + hi);
+  return fabsf(offMv) > AFE_DC_SATURATION_MV;
+}
+// Short machine-readable state for the cloud: "ok", "no_valid_reading" or
+// "electrode_dc". Set by the upload path, sent with the heartbeat.
+String deviceStatusCode = "starting";
+float  deviceAfeOffsetMv = NAN;
+// Main-loop liveness, watched from the cloud task on the other core.
+volatile uint32_t loopAliveMs = 0;
+#define LOOP_STALL_RESTART_MS 600000UL   // 10 min: longer than any console job
+String bootRestartWhy = "";              // set if the last restart was ours
 float precisionLastSignalMv[MAX_PLANTS] = {};
 float precisionLastDisplayZ[MAX_PLANTS] = {};
 float precisionLastDisplayVpp[MAX_PLANTS] = {};
@@ -3158,12 +3181,14 @@ function tick(){
    tb.hidden=!bad;
    if(bad){
     var mins = (idle==null||idle<0) ? null : Math.round(idle/60);
-    var why = st==='no_valid_reading'
+    var why = (st==='no_valid_reading' && d.electrode_dc)
+       ? 'The amplifier is saturated: the two needles are making their own steady voltage ('+d.afe_offset_mv+' mV at the amplifier output), so the test signal cannot get through. Fit a 10 \u00b5F capacitor in series with one needle wire, or replace the needles with a matching pair.'
+       : st==='no_valid_reading'
        ? 'Every reading is being rejected, so nothing is being uploaded. The signal is outside the calibrated range — check the probe, the electrodes and the reference resistor.'
        : st==='error' ? 'The upload is failing. Open System for the error.'
        : st==='offline' ? 'No Wi-Fi, so readings are queued on the device.'
        : 'No cloud credentials are set, so nothing is being uploaded.';
-    $('teleTitle').textContent = (st==='no_valid_reading') ? 'Not recording — readings rejected' : 'Not recording';
+    $('teleTitle').textContent = (st==='no_valid_reading') ? (d.electrode_dc ? 'Not recording — amplifier saturated by the needles' : 'Not recording — readings rejected') : 'Not recording';
     $('teleMsg').innerHTML = why + (mins===null ? ' Nothing has uploaded yet this boot.'
         : ' Last upload <b>'+(mins<1?'under a minute':mins+' min')+'</b> ago.');
    }
@@ -4390,6 +4415,8 @@ void handleWiFiStatus() {
   // reports the last SUCCESS and goes stale the moment uploading stops.
   json += ",\"telemetry_state\":\"" + String(telemetryStateName(telemetryState)) + "\"";
   json += ",\"telemetry_nodata_cycles\":" + String(telemetryNoDataCycles);
+  json += ",\"electrode_dc\":" + String(deviceStatusCode == "electrode_dc" ? "true" : "false");
+  json += ",\"afe_offset_mv\":" + (isfinite(deviceAfeOffsetMv) ? String(deviceAfeOffsetMv, 0) : String("null"));
   json += ",\"telemetry_idle_s\":" +
           String(lastTelemetrySuccessAt == 0 ? -1L
                  : (long)((millis() - lastTelemetrySuccessAt) / 1000UL));
@@ -6082,6 +6109,8 @@ void handleLiveData() {
   json += ",\"warm_up\":" + String(warmUpNow() ? "true" : "false");
   json += ",\"telemetry_state\":\"" + String(telemetryStateName(telemetryState)) + "\"";
   json += ",\"telemetry_nodata_cycles\":" + String(telemetryNoDataCycles);
+  json += ",\"electrode_dc\":" + String(deviceStatusCode == "electrode_dc" ? "true" : "false");
+  json += ",\"afe_offset_mv\":" + (isfinite(deviceAfeOffsetMv) ? String(deviceAfeOffsetMv, 0) : String("null"));
   json += ",\"telemetry_idle_s\":" +
           String(lastTelemetrySuccessAt == 0 ? -1L
                  : (long)((millis() - lastTelemetrySuccessAt) / 1000UL));
@@ -11162,10 +11191,22 @@ void pushTelemetryToSupabase() {
   if (emitted == 0) {
     telemetryNoDataCycles++;
     telemetryState = TELE_NO_VALID_READ;
-    lastTelemetryError = "no node produced a valid reading";
+    float off = NAN;
+    bool edc = false;
+    for (uint8_t k = 0; k < min<uint8_t>(numActivePlants, MAX_PLANTS) && !edc; ++k) edc = afeElectrodeDc(k, off);
+    deviceAfeOffsetMv = off;
+    if (edc) {
+      deviceStatusCode = "electrode_dc";
+      lastTelemetryError = "amplifier saturated: the needles make their own voltage (" +
+                           String(off, 0) + " mV at the amplifier output)";
+    } else {
+      deviceStatusCode = "no_valid_reading";
+      lastTelemetryError = "no node produced a valid reading";
+    }
     return;
   }
   telemetryNoDataCycles = 0;
+  deviceStatusCode = "ok";
   cloudTelemetryAttempts++;
 
   String body = "{\"p_device_id\":\"" + jsonEscape(String(cloudUUID)) +
@@ -11220,7 +11261,11 @@ bool sendDeviceHeartbeat() {
   const String body = "{\"p_device_id\":\"" + jsonEscape(String(cloudUUID)) +
                       "\",\"p_device_token\":\"" + jsonEscape(String(cloudToken)) +
                       "\",\"p_info\":{\"firmware_version\":\"" + String(PLANTAE_FIRMWARE_VERSION) +
-                      "\",\"node_count\":" + String(numActivePlants) + "}}";
+                      "\",\"node_count\":" + String(numActivePlants) +
+                      ",\"status\":\"" + deviceStatusCode + "\"" +
+                      ",\"afe_offset_mv\":" + (isfinite(deviceAfeOffsetMv) ? String(deviceAfeOffsetMv, 0) : String("null")) +
+                      ",\"uptime_s\":" + String(millis() / 1000UL) +
+                      ",\"restart_reason\":\"" + jsonEscape(bootRestartWhy) + "\"}}";
 
   WiFiClientSecure client;
   HTTPClient https;
@@ -12483,6 +12528,21 @@ void cloudWorkerTask(void* parameter) {
   uint32_t lastCommandRun = 0;
   for (;;) {
     const uint32_t now = millis();
+    // The main loop serves the web page, the console and the measurement
+    // watchdog. On 19 Nov 2026 it stopped for about a day while this task kept
+    // heart-beating, so the device looked alive and recorded nothing until the
+    // reset button. Ten minutes without a loop pass is never normal.
+    if (loopAliveMs != 0 && (now - loopAliveMs) > LOOP_STALL_RESTART_MS) {
+      Serial.println(F("[watchdog] main loop stalled for 10 min; restarting"));
+      if (nvsLock(200)) {
+        prefs.begin("plantae_sys", false);
+        prefs.putString("rst_why", "loop_stall");
+        prefs.end();
+        nvsUnlock();
+      }
+      delay(80);
+      ESP.restart();
+    }
     if (cloudSync && WiFi.status() == WL_CONNECTED && supabaseConfigured() && networkTimeValid) {
       if (now - lastCommandRun >= CLOUD_COMMAND_INTERVAL_MS) {
         lastCommandRun = now;
@@ -13244,6 +13304,14 @@ void setup() {
   loadTrim();
   loadStatusRef();
   aiLoad();
+  if (nvsLock()) {
+    prefs.begin("plantae_sys", false);
+    bootRestartWhy = prefs.getString("rst_why", "");
+    if (bootRestartWhy.length()) prefs.remove("rst_why");
+    prefs.end();
+    nvsUnlock();
+  }
+  if (bootRestartWhy.length()) { Serial.print(F("[boot] last restart: ")); Serial.println(bootRestartWhy); }
   loadPump();
   loadDiurnalHistory();
   loadFixtures();
@@ -13509,6 +13577,7 @@ void setup() {
 }
 
 void loop() {
+  loopAliveMs = millis();
   if (captiveDnsUp) captiveDns.processNextRequest();
   server.handleClient();
   ArduinoOTA.handle();
