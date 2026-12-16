@@ -11723,20 +11723,22 @@ bool executeCloudCommand(const String& command, const String& payload, String& r
     return true;
   }
 
-  // The website's "This plant is healthy now": same rule as the device page,
-  // so it refuses until enough steady readings exist.
   // Forget what the on-device AI learned (new plant, clips moved for good).
+  // A plant number out of range is refused: falling back to plant 1 would
+  // erase the wrong plant's learning.
   if (cmd == "ai_reset") {
     int node = extractJsonScalar(payload, "node").toInt();
-    if (node < 0 || node >= MAX_PLANTS) node = 0;
+    if (node < 0 || node >= MAX_PLANTS) { result = "node must be 0.." + String(MAX_PLANTS - 1); return false; }
     aiReset((uint8_t)node);
     result = "AI model cleared for node " + String(node);
     return true;
   }
 
+  // The website's "This plant is healthy now": same rule as the device page,
+  // so it refuses until enough steady readings exist.
   if (cmd == "set_healthy_ref") {
     int node = extractJsonScalar(payload, "node").toInt();
-    if (node < 0 || node >= MAX_PLANTS) node = 0;
+    if (node < 0 || node >= MAX_PLANTS) { result = "node must be 0.." + String(MAX_PLANTS - 1); return false; }
     String clr = extractJsonScalar(payload, "clear");
     if (clr == "true" || clr == "1") {
       statusRefRaw[node] = 0.0f; statusRefComp[node] = 0.0f;
